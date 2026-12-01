@@ -1,4 +1,4 @@
-# QuMOF: LLM-assisted energy-grounded quantum–classical design of multivariate MOFs
+# QuMOF: LLM-assisted energy-grounded quantum-classical design of multivariate MOFs
 
 <h1 align="center">
     <img width="800" height="auto" src="https://github.com/user-attachments/assets/d6b6932d-a1e3-4c09-b88d-d0a70e9386c0" />
@@ -9,7 +9,7 @@
 
 Dmitrii Zhiganov, Matvei Anoshin, Gintaras Gliaudelis
 
-QuMOF predicts how linkers arrange in multivariate metal–organic frameworks (MTV-MOFs), starting from a plain-text design brief. LLM agents choose topologies and Hamiltonian forms, a DFT-fitted QUBO is solved by simulated annealing and composition-preserving QAOA, and the best structures are ranked by periodic DFT with quantum-embedded corrections at the metal nodes.
+QuMOF predicts how linkers arrange in multivariate metal-organic frameworks (MTV-MOFs), starting from a plain-text design brief. LLM agents choose topologies and Hamiltonian forms, a DFT-fitted QUBO is solved by simulated annealing and composition-preserving QAOA, and the best structures are ranked by periodic DFT with quantum-embedded corrections at the metal nodes.
 
 ## Approach
 
@@ -17,7 +17,7 @@ MTV-MOFs carry two or more linkers on one framework, and their properties depend
 
 1. **Topology from text.** The user provides a design brief and a project file (metal nodes, linkers, target ratio). Missing fields are reported, never invented. Agent A1 picks candidate nets, frameworks are built from CIFs, and an ML interatomic potential screens out structurally incompatible topologies.
 2. **Molecule encoding.** Each variable linker site $i$ becomes a binary variable, $x_i = 1$ if it holds linker B, so an arrangement is a bit string $\mathbf{x} \in \lbrace 0,1 \rbrace^N$ at fixed composition $\sum_i x_i = N_B$.
-3. **QUBO Hamiltonian.** Agent A2 chooses the model form (point and pair cluster features, encoding, QUBO or HUBO). Code fits the coefficients to estimated DFT energies with grouped cross-validation and compiles
+3. **QUBO Hamiltonian.** Agent A2 chooses the model form (which point, pair and triplet cluster features). Code fixes the encoding and the QUBO or HUBO compilation that model needs, fits the coefficients to estimated DFT energies with grouped cross-validation and compiles
     
     $H(\mathbf{x}) = \sum_i h_i x_i + \sum_{i<j} J_{ij}\, x_i x_j + \lambda \Big( \sum_i x_i - N_B \Big)^2 .$
     
@@ -32,12 +32,16 @@ Every run is reproducible: immutable artifacts, an event log, and a deterministi
 
 - The agents make judgement calls only. All numbers come from code, and every agent answer is checked against a
   strict JSON schema before it is used.
-- A normal run makes three LLM requests (A1, A2, A3) through OpenRouter. At most one extra request is allowed, either
-  to repair an invalid answer or to run the A4 loop.
+- A normal run makes three LLM requests (A1, A2, A3) through OpenRouter. At most one extra request is allowed: it
+  repairs an invalid answer, retries a transient failure or, if enabled, asks A2 again for a new model family when
+  the fitted one is inadequate (the "A2 expansion").
+- A4 is off by default. With `budget.max_optimisation_rounds: N` (1-3), A4 runs after every A3 assessment and may
+  revise the Hamiltonian; each revision reruns the pipeline from fitting, then A3 and A4 again. Such a run makes up to
+  4 + 2N normal requests.
 - **The agents are optional.** `qumof run` executes the same stages without any LLM. The project file then fixes
   which topologies and models to use.
-- Two roles have different names in the code. A3 is called `A67`, and A4 is the "A2 expansion" step
-  (`node_a2_expand` in [agents/runner.py](src/qumof/agents/runner.py)).
+- A3 is called `A67` in the code. The nodes in [agents/runner.py](src/qumof/agents/runner.py) are `node_a67` (A3),
+  `node_a4` (A4) and `node_a2_expand` (the A2 expansion).
 
 ## Results
 
@@ -53,7 +57,7 @@ The QuMOF agentic pipeline successfully automates the discovery and optimization
 
 ## Quick start
 
-You only need Python 3.10 or newer. No other packages are required for this step.
+You only need Python 3.12. No other packages are required for this step.
 
 ```bash
 PYTHONPATH=src python3 -m qumof matrix --project mof_no_agent_fixture/project.json --out runs
@@ -65,19 +69,17 @@ correction modes) and checks each run against the answer. It takes a few seconds
 
 ## Installation
 
-Python 3.10 or newer is required. On Linux:
+Python 3.12 only, use UV package manager. On Linux:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[test]"        # core package + PySCF, pyscf-dispersion, ASE, pytest
+uv sync # Only required dependencies
 ```
 
 Install the optional extras you need:
 
 | Extra | Enables | Main packages |
 |---|---|---|
-| `agents` | AI agents A1–A4, literature and database lookup | requests, jsonschema, langgraph, mcp, pandas, h5py |
+| `agents` | AI agents A1-A4, literature and database lookup | requests, jsonschema, langgraph, mcp, pandas, h5py |
 | `mlip` | ML-potential screening and relaxation | orb-models |
 | `topology` | building frameworks from PORMAKE nets and blocks | pormake |
 | `qpu` | QAOA on fake IBM devices | qiskit, qiskit-aer, qiskit-ibm-runtime |
@@ -85,28 +87,9 @@ Install the optional extras you need:
 | `gpu` | DFT on a GPU (untested) | gpu4pyscf-cuda12x |
 
 ```bash
-pip install -e ".[agents,mlip,qpu]"
-
-# AiiDA only: create a local profile once (no database server or broker needed)
-pip install -e ".[aiida]"
+uv sync --all-extras [--no-extra gpu] # All dependencies
 AIIDA_PATH=$PWD/.aiida verdi presto --profile-name qumof
 ```
-
-The package still imports without the extras. Each optional component loads only when it is used. `orb-models` needs
-Python 3.13 or older; if your main interpreter is newer, install it into a separate environment and point
-`protocols.ml_potential_checkpoint.python` in the project file at it.
-
-> [!NOTE]
-> **macOS on Apple silicon:** `pyscf-dispersion` has no wheel for this platform, so a plain `pip install -e .` fails.
-> Install the package with `--no-deps`, then add the dependencies yourself, leaving out `pyscf-dispersion`:
->
-> ```bash
-> pip install -e . --no-deps
-> pip install "pyscf>=2.14" "ase>=3.23" pytest
-> ```
->
-> Do the same for an extra: register it with `pip install -e ".[agents]" --no-deps`, then install the packages it lists
-> in [pyproject.toml](pyproject.toml). Without `pyscf-dispersion`, DFT-D3/D4 dispersion corrections are unavailable.
 
 ## Usage
 
@@ -217,7 +200,9 @@ PYTHONPATH=src python -m qumof agents --project mof_no_agent_fixture/project.jso
 PYTHONPATH=src python -m qumof agents-eval --project mof_no_agent_fixture/project.json
 ```
 
-To turn on the A4 feedback loop, set `budget.allow_model_expansion: true` in `controls.yaml`.
+To turn on the A4 feedback loop, set `budget.max_optimisation_rounds` to 1-3 and `budget.max_llm_requests` to
+4 + 2 × rounds in `controls.yaml` (for example 1 and 6). To let the extra request ask A2 again after an inadequate model
+family, set `budget.allow_model_expansion: true`.
 
 ### 7. Benchmark: Kang et al. (2025)
 
@@ -232,17 +217,21 @@ never sees.
 
 ```bash
 # The paper's own weighting through the same code; no LLM calls (still reads a controls file)
-PYTHONPATH=src python -m qumof agents-design-bench --control-only --controls controls_example.yaml
+PYTHONPATH=src python benchmarks/kang2025/design_bench.py --control-only --controls controls_example.yaml
 
 # Two Qwen models, 3 repeats each; also sample every design on the fake IBM device
-PYTHONPATH=src python -m qumof agents-design-bench \
+PYTHONPATH=src python benchmarks/kang2025/design_bench.py \
     --models qwen/qwen3.8-flash,qwen/qwen3.8-max-0902 \
-    --repeats 3 --reasoning-effort low --qpu-python .venv/bin/python
+    --repeats 3 --qpu-python .venv/bin/python
 ```
 
+A2's reasoning is capped at 4000 tokens by default (`--reasoning-max-tokens`; `0` uses the controls file's
+setting, `--reasoning-effort` replaces the cap). On qwen3.8-flash the cap gave the same result as uncapped reasoning
+(9/9 runs reproduced the experimental arrangement) with about a fifth of the tokens and a seventh of the time.
+
 The control run reproduces the paper's energy spectrum for all three materials (Spearman ρ = 1.000). With that
-Hamiltonian, QAOA samples the experimental arrangement with a median probability of 0.25–0.49. A uniform random pick
-among arrangements with the right composition gives 0.03–0.10. Results land in `runs/kang2025_design/results.md`. The
+Hamiltonian, QAOA samples the experimental arrangement with a median probability of 0.25-0.49. A uniform random pick
+among arrangements with the right composition gives 0.03-0.10. Results land in `runs/kang2025_design/results.md`. The
 fourth material in the paper, SIOC-COF2, is not included, because its graph could not be reconstructed.
 
 #### MUF-7 with real structures
@@ -342,8 +331,8 @@ An agent run adds `agent/` (the agents' inputs, answers and request ledger), `pi
 | 5 | cluster embedding | `embedding.py`, `cluster_worker.py` |
 | 5 | refinement rounds | `refinement.py`, `orchestrator.py` |
 | 5 | ranking, reference phases, structural checks, report | `ranking.py`, `references.py`, `validation.py`, `report.py` |
-| A1–A4 | validation of agent answers | `gateway.py` |
-| A1–A4 | agent runtime | `agents/` |
+| A1-A4 | validation of agent answers | `gateway.py` |
+| A1-A4 | agent runtime | `agents/` |
 | — | AiiDA engine, run storage | `aiida_engine.py`, `store.py` |
 
 Step numbers refer to the list in [Approach](#approach).

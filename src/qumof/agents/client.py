@@ -7,6 +7,7 @@ transient faults and invalid output may use only the single optional extra reque
 unsupported-parameter errors are never retried, and outputs are cached by input hash, prompt/contract version
 and model configuration. Provenance (response/model/provider IDs, usage, hashes) is added by code, not the model.
 """
+
 from __future__ import annotations
 
 import json
@@ -17,21 +18,40 @@ from ..contract import PipelineError, canonical_json, content_hash
 from .contracts import CONTRACT_VERSION, PROMPT_VERSION, PROMPTS, SCHEMAS, transport_schema
 
 RETRY_TRANSIENT = {"API_TRANSIENT"}
+RETRY_DELAY_S, MAX_RETRY_DELAY_S = 5.0, 60.0
 REPAIRABLE = {"INVALID_JSON", "SCHEMA_VIOLATION", "OUTPUT_TRUNCATED"}
+
+
+def role_reasoning(reasoning, role: str):
+    """openrouter.reasoning is one setting for every role, or a mapping {role: setting} like max_tokens (a role left
+    out uses the provider default)."""
+    if isinstance(reasoning, dict) and set(reasoning) & set(SCHEMAS):
+        return reasoning.get(role)
+    return reasoning
 
 
 class AgentCallError(PipelineError):
     def __init__(self, code: str, detail: str = "", meta: dict | None = None):
         super().__init__(code, detail)
-        self.meta = meta or {}  # provider metadata of a failed response (usage is billed even when truncated)
+        self.meta = (
+            meta or {}
+        )  # provider metadata of a failed response (usage is billed even when truncated)
 
 
 def check_schema(role: str, output) -> None:
     from jsonschema import Draft202012Validator
-    errors = sorted(Draft202012Validator(SCHEMAS[role]).iter_errors(output), key=lambda e: list(e.absolute_path))
+
+    errors = sorted(
+        Draft202012Validator(SCHEMAS[role]).iter_errors(output), key=lambda e: list(e.absolute_path)
+    )
     if errors:
-        raise AgentCallError("SCHEMA_VIOLATION", "; ".join(
-            f"{'/'.join(map(str, e.absolute_path)) or '<root>'}: {e.message}" for e in errors[:8]))
+        raise AgentCallError(
+            "SCHEMA_VIOLATION",
+            "; ".join(
+                f"{'/'.join(map(str, e.absolute_path)) or '<root>'}: {e.message}"
+                for e in errors[:8]
+            ),
+        )
 
 
 class OpenRouterClient:
@@ -41,20 +61,40 @@ class OpenRouterClient:
     def model_config(self) -> dict:
         """Everything except secrets that changes what the model returns (part of the cache key)."""
         c = self.cfg
-        return {"model": c["model"], "temperature": c["temperature"], "reasoning": c["reasoning"],
-                "provider": {**(c["provider"] or {}), "require_parameters": True}, "max_tokens": c["max_tokens"]}
+        return {
+            "model": c["model"],
+            "temperature": c["temperature"],
+            "reasoning": c["reasoning"],
+            "provider": {**(c["provider"] or {}), "require_parameters": True},
+            "max_tokens": c["max_tokens"],
+        }
 
-    def complete(self, role: str, messages: list, max_tokens: int) -> tuple[str, dict]:
+    def complete(
+        self, role: str, messages: list, max_tokens: int, reasoning: dict | None = None
+    ) -> tuple[str, dict]:
+        """``reasoning`` replaces the configured reasoning settings for this request only."""
         import requests
 
         c = self.cfg
-        body = {"model": c["model"], "messages": messages, "max_tokens": max_tokens, "stream": False,
-                "temperature": c["temperature"],
-                "response_format": {"type": "json_schema", "json_schema": {
-                    "name": f"{role}_output", "strict": True, "schema": transport_schema(SCHEMAS[role])}},
-                "provider": {**(c["provider"] or {}), "require_parameters": True}}
-        if c["reasoning"] is not None:
-            body["reasoning"] = c["reasoning"]
+        body = {
+            "model": c["model"],
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "stream": False,
+            "temperature": c["temperature"],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": f"{role}_output",
+                    "strict": True,
+                    "schema": transport_schema(SCHEMAS[role]),
+                },
+            },
+            "provider": {**(c["provider"] or {}), "require_parameters": True},
+        }
+        reasoning = reasoning or role_reasoning(c["reasoning"], role)
+        if reasoning is not None:
+            body["reasoning"] = reasoning
         headers = {"Authorization": f"Bearer {c['api_key']}", "Content-Type": "application/json"}
         if c["app_url"]:
             headers["HTTP-Referer"] = c["app_url"]
@@ -64,14 +104,21 @@ class OpenRouterClient:
         # whitespace, so a per-read timeout alone never fires on a stalled generation.
         deadline = time.monotonic() + c.get("deadline_s", 600)
         try:
-            response = requests.post(c["base_url"].rstrip("/") + "/chat/completions", headers=headers, json=body,
-                                     timeout=tuple(c["timeout_s"]), stream=True)
+            response = requests.post(
+                c["base_url"].rstrip("/") + "/chat/completions",
+                headers=headers,
+                json=body,
+                timeout=tuple(c["timeout_s"]),
+                stream=True,
+            )
             raw = bytearray()
             for chunk in response.iter_content(8192):
                 raw += chunk
                 if time.monotonic() > deadline:
                     response.close()
-                    raise AgentCallError("API_TRANSIENT", f"deadline {c.get('deadline_s', 600)} s exceeded")
+                    raise AgentCallError(
+                        "API_TRANSIENT", f"deadline {c.get('deadline_s', 600)} s exceeded"
+                    )
         except (requests.Timeout, requests.ConnectionError) as exc:
             raise AgentCallError("API_TRANSIENT", type(exc).__name__) from exc
         response._content = bytes(raw)  # json() / text below read the buffered body
@@ -81,9 +128,14 @@ class OpenRouterClient:
         if status == 402:
             raise AgentCallError("API_PAYMENT_REQUIRED", "insufficient OpenRouter credits")
         if status in (408, 429) or status >= 500:
-            raise AgentCallError("API_TRANSIENT", str(status))
+            raise AgentCallError(
+                "API_TRANSIENT", str(status), {"retry_after": response.headers.get("Retry-After")}
+            )
         if status == 404:
-            raise AgentCallError("API_NO_COMPATIBLE_ENDPOINT", "no provider serves this model with the requested parameters")
+            raise AgentCallError(
+                "API_NO_COMPATIBLE_ENDPOINT",
+                "no provider serves this model with the requested parameters",
+            )
         if status != 200:
             raise AgentCallError("API_BAD_REQUEST", f"{status}: {response.text[:300]}")
         data = response.json()
@@ -91,14 +143,23 @@ class OpenRouterClient:
             raise AgentCallError("API_RESPONSE_ERROR", str(data.get("error"))[:300])
         choice = data["choices"][0]
         message = choice.get("message") or {}
-        meta = {"response_id": data.get("id"), "model": data.get("model"), "provider": data.get("provider"),
-                "usage": data.get("usage"), "finish_reason": choice.get("finish_reason")}
+        meta = {
+            "response_id": data.get("id"),
+            "model": data.get("model"),
+            "provider": data.get("provider"),
+            "usage": data.get("usage"),
+            "finish_reason": choice.get("finish_reason"),
+        }
         if message.get("refusal"):
             raise AgentCallError("MODEL_REFUSAL", str(message["refusal"])[:300], meta)
         if message.get("tool_calls"):
             raise AgentCallError("UNEXPECTED_TOOL_CALL", "the contract has no tools", meta)
         if choice.get("finish_reason") == "length":
-            raise AgentCallError("OUTPUT_TRUNCATED", f"max_tokens={max_tokens}; truncated JSON is a failed response", meta)
+            raise AgentCallError(
+                "OUTPUT_TRUNCATED",
+                f"max_tokens={max_tokens}; truncated JSON is a failed response",
+                meta,
+            )
         if choice.get("finish_reason") != "stop":
             raise AgentCallError("UNEXPECTED_FINISH_REASON", str(choice.get("finish_reason")), meta)
         return message.get("content") or "", meta
@@ -114,8 +175,10 @@ class ReplayClient:
     def model_config(self) -> dict:
         return {"model": self.model}
 
-    def complete(self, role: str, messages: list, max_tokens: int) -> tuple[str, dict]:
-        self.requests.append({"role": role, "messages": messages})
+    def complete(
+        self, role: str, messages: list, max_tokens: int, reasoning: dict | None = None
+    ) -> tuple[str, dict]:
+        self.requests.append({"role": role, "messages": messages, "reasoning": reasoning})
         if not self.script.get(role):
             raise AgentCallError("REPLAY_EXHAUSTED", role)
         item = self.script[role].pop(0)
@@ -124,8 +187,13 @@ class ReplayClient:
         if callable(item):  # scripted answer computed from the packet (tests)
             item = item(json.loads(messages[1]["content"]))
         text = item if isinstance(item, str) else json.dumps(item)
-        return text, {"response_id": f"replay-{len(self.requests)}", "model": self.model, "provider": "replay",
-                      "usage": None, "finish_reason": "stop"}
+        return text, {
+            "response_id": f"replay-{len(self.requests)}",
+            "model": self.model,
+            "provider": "replay",
+            "usage": None,
+            "finish_reason": "stop",
+        }
 
 
 class Ledger:
@@ -160,10 +228,47 @@ class Ledger:
         self.entries.append(entry)
         self.save()
 
+    def note_rejection(self, errors: list) -> None:
+        """Application validation rejected the output of the last entry: keep why (a repair request sends it)."""
+        self.entries[-1]["app_validation"] = {"status": "REJECTED", "errors": errors}
+        self.save()
+
+    def usage_by_role(self) -> dict:
+        """Tokens and cost of the requests made (cache hits excluded) per role, and in total."""
+        out: dict = {}
+        for e in self.entries:
+            if e.get("cache_hit"):
+                continue
+            u = e.get("usage") or {}
+            for key in (e["role"], "total"):
+                row = out.setdefault(
+                    key,
+                    {
+                        "requests": 0,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "reasoning_tokens": 0,
+                        "cost_usd": 0.0,
+                    },
+                )
+                row["requests"] += 1
+                row["prompt_tokens"] += u.get("prompt_tokens") or 0
+                row["completion_tokens"] += u.get("completion_tokens") or 0
+                row["reasoning_tokens"] += (u.get("completion_tokens_details") or {}).get(
+                    "reasoning_tokens"
+                ) or 0
+                row["cost_usd"] = round(row["cost_usd"] + (u.get("cost") or 0), 6)
+        return {k: out[k] for k in sorted(out, key=lambda k: k == "total")}  # total last
+
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps({"requests": self.requests, "extra_used": self.extra_used,
-                                         "entries": self.entries}, indent=2) + "\n")
+        self.path.write_text(
+            json.dumps(
+                {"requests": self.requests, "extra_used": self.extra_used, "entries": self.entries},
+                indent=2,
+            )
+            + "\n"
+        )
 
 
 class Cache:
@@ -177,19 +282,51 @@ class Cache:
     def put(self, key: str, output: dict, meta: dict) -> None:
         if self.dir:
             self.dir.mkdir(parents=True, exist_ok=True)
-            (self.dir / f"{key}.json").write_text(json.dumps({"output": output, "meta": meta}, indent=2) + "\n")
+            (self.dir / f"{key}.json").write_text(
+                json.dumps({"output": output, "meta": meta}, indent=2) + "\n"
+            )
+
+
+def retry_delay(retry_after) -> float:
+    """Seconds to wait before retrying a transient failure: the server's Retry-After when it is a number of
+    seconds (capped), otherwise a fixed pause, so the one retry does not hit the same rate limit at once."""
+    try:
+        return min(max(float(retry_after), 0.0), MAX_RETRY_DELAY_S)
+    except (TypeError, ValueError):
+        return RETRY_DELAY_S
 
 
 def cache_key(role: str, packet: dict, client) -> str:
     model = client.model_config()
-    if isinstance(model.get("max_tokens"), dict):  # only this role's limit changes this role's output
+    # only this role's limit changes this role's output
+    if isinstance(model.get("max_tokens"), dict):
         model = {**model, "max_tokens": model["max_tokens"].get(role)}
-    return content_hash({"role": role, "packet": packet, "prompt": PROMPTS[role], "prompt_version": PROMPT_VERSION,
-                         "contract_version": CONTRACT_VERSION, "schema": SCHEMAS[role], "model": model})
+    if "reasoning" in model:
+        model = {**model, "reasoning": role_reasoning(model["reasoning"], role)}
+    return content_hash(
+        {
+            "role": role,
+            "packet": packet,
+            "prompt": PROMPTS[role],
+            "prompt_version": PROMPT_VERSION,
+            "contract_version": CONTRACT_VERSION,
+            "schema": SCHEMAS[role],
+            "model": model,
+        }
+    )
 
 
-def call_role(role: str, packet: dict, *, client, ledger: Ledger, cache: Cache, max_tokens: int,
-              purpose: str = "initial", repair: list | None = None) -> tuple[dict, dict]:
+def call_role(
+    role: str,
+    packet: dict,
+    *,
+    client,
+    ledger: Ledger,
+    cache: Cache,
+    max_tokens: int,
+    purpose: str = "initial",
+    repair: list | None = None,
+) -> tuple[dict, dict]:
     """Schema-valid output of one role for one packet. ``repair`` = prior [assistant, user] turns to correct.
 
     Returns (output, meta); meta["cache_key"] lets the caller cache the output once it also passes semantic
@@ -198,17 +335,33 @@ def call_role(role: str, packet: dict, *, client, ledger: Ledger, cache: Cache, 
     user = canonical_json(packet)
     key = cache_key(role, packet, client)  # a repaired output is cached under its packet's key too
     hit = cache.get(key) if repair is None else None
-    base = {"role": role, "purpose": purpose, "prompt_version": PROMPT_VERSION, "contract_version": CONTRACT_VERSION,
-            "input_hash": content_hash(packet), "model_config": client.model_config()}
+    base = {
+        "role": role,
+        "purpose": purpose,
+        "prompt_version": PROMPT_VERSION,
+        "contract_version": CONTRACT_VERSION,
+        "input_hash": content_hash(packet),
+        "model_config": client.model_config(),
+    }
     if hit:
-        ledger.record({**base, "cache_hit": True, "output_hash": content_hash(hit["output"]), "upstream": hit["meta"]})
+        ledger.record(
+            {
+                **base,
+                "cache_hit": True,
+                "output_hash": content_hash(hit["output"]),
+                "upstream": hit["meta"],
+            }
+        )
         return hit["output"], {**hit["meta"], "cache_hit": True, "cache_key": key}
-    messages = [{"role": "system", "content": PROMPTS[role]}, {"role": "user", "content": user}] + (repair or [])
+    messages = [{"role": "system", "content": PROMPTS[role]}, {"role": "user", "content": user}] + (
+        repair or []
+    )
+    reasoning = None
     while True:
         kind = ledger.reserve(role, purpose)
         text, meta = None, {}
         try:
-            text, meta = client.complete(role, messages, max_tokens)
+            text, meta = client.complete(role, messages, max_tokens, reasoning)
             try:
                 output = json.loads(text)
             except json.JSONDecodeError as exc:
@@ -216,16 +369,51 @@ def call_role(role: str, packet: dict, *, client, ledger: Ledger, cache: Cache, 
             check_schema(role, output)
         except AgentCallError as exc:
             meta = {**getattr(exc, "meta", {}), **meta}
-            ledger.record({**base, "attempt": kind, "cache_hit": False, **meta, "outcome": "ERROR", "error": exc.as_dict()})
+            ledger.record(
+                {
+                    **base,
+                    "attempt": kind,
+                    "cache_hit": False,
+                    **meta,
+                    "outcome": "ERROR",
+                    "error": exc.as_dict(),
+                }
+            )
             retry = exc.code in RETRY_TRANSIENT or exc.code in REPAIRABLE
             if not (retry and ledger.extra_available):
                 raise
             if exc.code in REPAIRABLE and text is not None:
-                messages = messages + [{"role": "assistant", "content": text},
-                                       {"role": "user", "content": f"The output was rejected ({exc.code}: {exc.detail}). "
-                                                                   "Return one corrected, complete JSON object."}]
+                messages = [
+                    *messages,
+                    {"role": "assistant", "content": text},
+                    {
+                        "role": "user",
+                        "content": f"The output was rejected ({exc.code}: {exc.detail}). "
+                        "Return one corrected, complete JSON object.",
+                    },
+                ]
+            if exc.code in RETRY_TRANSIENT:
+                time.sleep(retry_delay(meta.get("retry_after")))
+            if exc.code == "OUTPUT_TRUNCATED":
+                # reasoning used up max_tokens; the same request would likely be cut off again, so cap the
+                # reasoning to leave room for the answer (OpenRouter reasoning.max_tokens)
+                reasoning = {"max_tokens": max_tokens // 2}
+                base["reasoning_override"] = reasoning
             purpose = "retry"
+            base["purpose"] = purpose
             continue
-        meta = {**meta, "attempt": kind, "cache_hit": False, "cache_key": key, "output_hash": content_hash(output)}
-        ledger.record({**base, **{k: v for k, v in meta.items() if k != "cache_key"}, "outcome": "SCHEMA_VALID"})
+        meta = {
+            **meta,
+            "attempt": kind,
+            "cache_hit": False,
+            "cache_key": key,
+            "output_hash": content_hash(output),
+        }
+        ledger.record(
+            {
+                **base,
+                **{k: v for k, v in meta.items() if k != "cache_key"},
+                "outcome": "SCHEMA_VALID",
+            }
+        )
         return output, meta

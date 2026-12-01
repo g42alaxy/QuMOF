@@ -8,9 +8,13 @@ openrouter:
   # `agents-check` confirms the model is listed and supports structured outputs.
   model: qwen/qwen3.8-flash
   temperature: 0
-  # Qwen 3.8 models reason before answering; reasoning tokens count toward max_tokens. Leave null for the
-  # provider default, or e.g. {effort: low} / {enabled: false}. Truncated JSON is a failed request.
-  reasoning: null
+  # Qwen 3.8 models reason before answering; reasoning tokens count toward max_tokens. null = provider default;
+  # one setting for every role, e.g. {effort: low} / {max_tokens: 4000} / {enabled: false}; or per role as below
+  # (a role left out uses the provider default). Truncated JSON is a failed request.
+  # Measured 2026-12-01 on qwen3.8-flash (synthetic fixture), capping at 4000: A1 valid in 11/11 runs with about
+  # 40% of its output tokens. A2 valid in 9/11 (twice paired a cubic model with a quadratic compiler, each costing
+  # the run's extra request) and A67 valid in 4/4 but reporting fewer issues: both stay uncapped.
+  reasoning: {A1: {max_tokens: 4000}}
   provider:                            # OpenRouter provider routing; require_parameters is always forced true
     allow_fallbacks: true
     # order: [alibaba]                 # pin providers if you want
@@ -30,6 +34,8 @@ budget:
                                        # retry one transient failure
   allow_model_expansion: false         # if true, that extra request may instead re-ask A2 for a new model family
                                        # after MODEL_INADEQUATE (the Hamiltonian update loop; off for now)
+  max_optimisation_rounds: 0           # A4 off. With N rounds (1-3), max_llm_requests must be 4 + 2N
+                                       # (A4 after the assessment, then A67 + A4 again per Hamiltonian revision)
 
 selection:                             # A1 decides which catalogue topologies to analyse from the design brief
   allow_scope_exclusions: true         # false: A1 must select every feasible topology (exclusions only on facts)
@@ -60,8 +66,8 @@ literature:                            # runs as ordinary software before A67; n
   # A title is accepted only on a DOI match or a near-identical title; otherwise it is reported unresolved.
   references:
     - {alias: Kang, title: "Quantum Computing Based Design of Multivariate Porous Materials", doi: 10.1021/acscentsci.5c00918}
-    - {alias: Cai tbo/fmj, title: "Control of Metal–Organic Framework Crystal Topology by Ligand Functionalization", doi: 10.1021/cg501285q}
-    - {alias: Fe–MOF-74 (Rocca et al.), arxiv_id: "2510.02550"}
+    - {alias: Cai tbo/fmj, title: "Control of Metal-Organic Framework Crystal Topology by Ligand Functionalization", doi: 10.1021/cg501285q}
+    - {alias: Fe-MOF-74 (Rocca et al.), arxiv_id: "2510.02550"}
     - {alias: multi-scale embedded MOF energetics, arxiv_id: "2505.04527"}
   extra_queries: []                    # added to the deterministic query templates
 
