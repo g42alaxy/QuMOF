@@ -8,9 +8,12 @@ openrouter:
   # `agents-check` confirms the model is listed and supports structured outputs.
   model: qwen/qwen3.8-flash
   temperature: 0
-  # Qwen 3.8 models reason before answering; reasoning tokens count toward max_tokens. Leave null for the
-  # provider default, or e.g. {effort: low} / {enabled: false}. Truncated JSON is a failed request.
-  reasoning: null
+  # Qwen 3.8 models reason before answering; reasoning tokens count toward max_tokens. null = provider default;
+  # one setting for every role, e.g. {effort: low} / {max_tokens: 4000} / {enabled: false}; or per role as below
+  # (a role left out uses the provider default). Truncated JSON is a failed request.
+  # Measured 2026-12-01 on qwen3.8-flash (synthetic fixture): capping A1/A2 at 4000 kept every answer valid with
+  # about a third of their output tokens; a capped A67 miscopied candidate IDs in 2 of 3 runs, so A67 stays uncapped.
+  reasoning: {A1: {max_tokens: 4000}, A2: {max_tokens: 4000}}
   provider:                            # OpenRouter provider routing; require_parameters is always forced true
     allow_fallbacks: true
     # order: [alibaba]                 # pin providers if you want

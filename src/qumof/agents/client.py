@@ -21,6 +21,14 @@ RETRY_TRANSIENT = {"API_TRANSIENT"}
 REPAIRABLE = {"INVALID_JSON", "SCHEMA_VIOLATION", "OUTPUT_TRUNCATED"}
 
 
+def role_reasoning(reasoning, role: str):
+    """openrouter.reasoning is one setting for every role, or a mapping {role: setting} like max_tokens (a role left
+    out uses the provider default)."""
+    if isinstance(reasoning, dict) and set(reasoning) & set(SCHEMAS):
+        return reasoning.get(role)
+    return reasoning
+
+
 class AgentCallError(PipelineError):
     def __init__(self, code: str, detail: str = "", meta: dict | None = None):
         super().__init__(code, detail)
@@ -60,7 +68,10 @@ class OpenRouterClient:
             "max_tokens": c["max_tokens"],
         }
 
-    def complete(self, role: str, messages: list, max_tokens: int) -> tuple[str, dict]:
+    def complete(
+        self, role: str, messages: list, max_tokens: int, reasoning: dict | None = None
+    ) -> tuple[str, dict]:
+        """``reasoning`` replaces the configured reasoning settings for this request only."""
         import requests
 
         c = self.cfg
@@ -80,8 +91,9 @@ class OpenRouterClient:
             },
             "provider": {**(c["provider"] or {}), "require_parameters": True},
         }
-        if c["reasoning"] is not None:
-            body["reasoning"] = c["reasoning"]
+        reasoning = reasoning or role_reasoning(c["reasoning"], role)
+        if reasoning is not None:
+            body["reasoning"] = reasoning
         headers = {"Authorization": f"Bearer {c['api_key']}", "Content-Type": "application/json"}
         if c["app_url"]:
             headers["HTTP-Referer"] = c["app_url"]
@@ -160,8 +172,10 @@ class ReplayClient:
     def model_config(self) -> dict:
         return {"model": self.model}
 
-    def complete(self, role: str, messages: list, max_tokens: int) -> tuple[str, dict]:
-        self.requests.append({"role": role, "messages": messages})
+    def complete(
+        self, role: str, messages: list, max_tokens: int, reasoning: dict | None = None
+    ) -> tuple[str, dict]:
+        self.requests.append({"role": role, "messages": messages, "reasoning": reasoning})
         if not self.script.get(role):
             raise AgentCallError("REPLAY_EXHAUSTED", role)
         item = self.script[role].pop(0)
@@ -248,6 +262,8 @@ def cache_key(role: str, packet: dict, client) -> str:
     # only this role's limit changes this role's output
     if isinstance(model.get("max_tokens"), dict):
         model = {**model, "max_tokens": model["max_tokens"].get(role)}
+    if "reasoning" in model:
+        model = {**model, "reasoning": role_reasoning(model["reasoning"], role)}
     return content_hash(
         {
             "role": role,
@@ -301,11 +317,12 @@ def call_role(
     messages = [{"role": "system", "content": PROMPTS[role]}, {"role": "user", "content": user}] + (
         repair or []
     )
+    reasoning = None
     while True:
         kind = ledger.reserve(role, purpose)
         text, meta = None, {}
         try:
-            text, meta = client.complete(role, messages, max_tokens)
+            text, meta = client.complete(role, messages, max_tokens, reasoning)
             try:
                 output = json.loads(text)
             except json.JSONDecodeError as exc:
@@ -336,6 +353,11 @@ def call_role(
                         "Return one corrected, complete JSON object.",
                     },
                 ]
+            if exc.code == "OUTPUT_TRUNCATED":
+                # reasoning used up max_tokens; the same request would likely be cut off again, so cap the
+                # reasoning to leave room for the answer (OpenRouter reasoning.max_tokens)
+                reasoning = {"max_tokens": max_tokens // 2}
+                base["reasoning_override"] = reasoning
             purpose = "retry"
             base["purpose"] = purpose
             continue

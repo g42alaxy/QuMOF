@@ -320,7 +320,7 @@ def test_needs_input_is_a_compact_stop_state(tmp_path):
     ],
 )
 def test_transport_failures_respect_the_request_budget(tmp_path, error, requests, code):
-    summary, _ = run_agents(tmp_path, {"A1": [error, a1()], "A2": [a2(PAIRS)], "A67": [a67()]})
+    summary, client = run_agents(tmp_path, {"A1": [error, a1()], "A2": [a2(PAIRS)], "A67": [a67()]})
     a1_entries = [
         e
         for e in json.loads((tmp_path / "run/agent/ledger.json").read_text())["entries"]
@@ -329,6 +329,13 @@ def test_transport_failures_respect_the_request_budget(tmp_path, error, requests
     assert len(a1_entries) == requests
     assert [e["purpose"] for e in a1_entries] == ["initial", "retry"][:requests]
     assert (summary["stop"] or {}).get("code") == code
+    # a cut-off answer is retried with reasoning capped at half the role's max_tokens (A1: 8000)
+    truncated = getattr(error, "code", None) == "OUTPUT_TRUNCATED"
+    cap = {"max_tokens": 4000} if truncated else None
+    assert [r["reasoning"] for r in client.requests if r["role"] == "A1"][1:] == [cap][
+        : requests - 1
+    ]
+    assert a1_entries[-1].get("reasoning_override") == cap
 
 
 def test_cached_rerun_makes_no_requests_and_reuses_the_pipeline(tmp_path):
@@ -549,6 +556,12 @@ def test_a67_cannot_upgrade_checks_or_cite_unsupplied_evidence():
         }
     ]
     assert codes({"comparisons": direct}) == {"DIRECT_COMPARISON_NOT_ALLOWED"}
+    # full text does not make DIRECT acceptable in fixture mode, and the rejection says why
+    full_text = _a67_packet()
+    full_text["literature_evidence"]["sources"][0]["access_level"] = "full_text"
+    rejected = validate_assessment({**good, "comparisons": direct}, full_text)["errors"]
+    assert [e["code"] for e in rejected] == ["DIRECT_COMPARISON_NOT_ALLOWED"]
+    assert "synthetic_fixture" in rejected[0]["detail"]
     assert codes({"candidates": []}) == {"OMITTED_CANDIDATE"}
     no_lit = validate_assessment({**good, "report_markdown": "ok"}, _a67_packet(passages=False))
     assert {e["code"] for e in no_lit["errors"]} == {"COMPLETE_STATUS_NOT_ALLOWED"}
@@ -649,6 +662,12 @@ def test_openrouter_request_follows_the_guide(monkeypatch, tmp_path):
     assert (
         sent["stream"] is True and body["stream"] is False
     )  # body read incrementally against the deadline
+    assert "reasoning" not in body  # none configured
+    replies = [Response(200, ok)]
+    client.complete("A1", [{"role": "user", "content": "{}"}], 500, {"max_tokens": 250})
+    assert sent["body"]["reasoning"] == {
+        "max_tokens": 250
+    }  # a per-request override (truncation retry)
     truncated = {
         **ok,
         "choices": [{"finish_reason": "length", "message": {"content": '{"status"'}}],
@@ -681,6 +700,64 @@ def test_controls_use_environment_secrets_and_never_expose_them(monkeypatch, tmp
     ) and load_controls(path, {"budget": {"max_llm_requests": 5}}).errors()[0][
         0
     ] == "INVALID_BUDGET"
+
+
+def test_reasoning_can_be_set_per_role(monkeypatch, tmp_path):
+    sent = []
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, body):
+            self._body, self.text = body, json.dumps(body)
+
+        def iter_content(self, size):
+            yield self.text.encode()
+
+        def json(self):
+            return self._body
+
+    def post(url, headers, json, timeout, stream=False):
+        sent.append(json)
+        message = {"content": "{}"}
+        return Response({"choices": [{"finish_reason": "stop", "message": message}]})
+
+    import requests
+
+    monkeypatch.setattr(requests, "post", post)
+    per_role = {"A2": {"max_tokens": 4000}, "A67": {"effort": "low"}}
+    ctl = controls(tmp_path, openrouter={"api_key": "k", "model": "m", "reasoning": per_role})
+    assert ctl.errors() == []
+    client = client_mod.OpenRouterClient(ctl)
+    for role in ("A1", "A2", "A67"):
+        client.complete(role, [], 100)
+    assert [b.get("reasoning") for b in sent] == [None, {"max_tokens": 4000}, {"effort": "low"}]
+    # only a role's own setting is part of its cache key
+    other = controls(
+        tmp_path,
+        openrouter={
+            "api_key": "k",
+            "model": "m",
+            "reasoning": {**per_role, "A67": {"effort": "high"}},
+        },
+    )
+    key = client_mod.cache_key
+    assert key("A2", {}, client) == key("A2", {}, client_mod.OpenRouterClient(other))
+    assert key("A67", {}, client) != key("A67", {}, client_mod.OpenRouterClient(other))
+    mixed = controls(tmp_path, openrouter={"reasoning": {"A2": {"max_tokens": 1}, "effort": "low"}})
+    assert "INVALID_REASONING" in {code for code, _ in mixed.errors(need_llm=False)}
+
+
+def test_every_prompt_states_the_bounds_the_response_format_drops():
+    from qumof.agents.contracts import PROMPTS, SCHEMAS, limits
+
+    for role, schema in SCHEMAS.items():
+        assert all(line in PROMPTS[role] for line in limits(schema)), role
+    assert "terms[].alpha: 0 to 1" in PROMPTS["A2_design"]
+    assert "report_markdown: 1 to 12000 characters" in PROMPTS["A67"]
+    assert "reason_codes: 1 to 8 items" in PROMPTS["A4"]
+    # no-op bounds (zero items) and ID lengths are left out
+    assert "missing_input_ids[]" not in PROMPTS["A1"] and "0 to 64" not in PROMPTS["A1"]
 
 
 def test_controls_example_is_a_valid_budget():

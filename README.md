@@ -222,8 +222,12 @@ PYTHONPATH=src python benchmarks/kang2025/design_bench.py --control-only --contr
 # Two Qwen models, 3 repeats each; also sample every design on the fake IBM device
 PYTHONPATH=src python benchmarks/kang2025/design_bench.py \
     --models qwen/qwen3.8-flash,qwen/qwen3.8-max-0902 \
-    --repeats 3 --reasoning-effort low --qpu-python .venv/bin/python
+    --repeats 3 --qpu-python .venv/bin/python
 ```
+
+A2's reasoning is capped at 4000 tokens by default (`--reasoning-max-tokens`; `0` uses the controls file's
+setting, `--reasoning-effort` replaces the cap). On qwen3.8-flash the cap gave the same result as uncapped reasoning
+(9/9 runs reproduced the experimental arrangement) with about a fifth of the tokens and a seventh of the time.
 
 The control run reproduces the paper's energy spectrum for all three materials (Spearman ρ = 1.000). With that
 Hamiltonian, QAOA samples the experimental arrangement with a median probability of 0.25-0.49. A uniform random pick

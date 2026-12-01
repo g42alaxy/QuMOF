@@ -372,7 +372,14 @@ def validate_assessment(assessment: dict, packet: dict) -> dict:
             supported = (record is not None and comp["metric_refs"]) or (
                 source is not None and source["access_level"] == "full_text"
             )
-            if packet["mode"] == "synthetic_fixture" or not supported:
+            if packet["mode"] == "synthetic_fixture":
+                errors.append(
+                    {
+                        "code": "DIRECT_COMPARISON_NOT_ALLOWED",
+                        "detail": f"{tag}: no DIRECT comparison in synthetic_fixture mode (abstract graphs)",
+                    }
+                )
+            elif not supported:
                 errors.append(
                     {
                         "code": "DIRECT_COMPARISON_NOT_ALLOWED",

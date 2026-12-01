@@ -304,6 +304,16 @@ def _fmt(value, spec=".3f") -> str:
     return "-" if value is None else format(value, spec)
 
 
+def _tokens(rows: list) -> str:
+    """Prompt / completion tokens of every request in these runs, with the reasoning share of the completion."""
+    usage = [u for r in rows for u in r.get("usage") or []]
+    reasoning = sum(
+        (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0 for u in usage
+    )
+    prompt = sum(u.get("prompt_tokens") or 0 for u in usage)
+    return f"{prompt} / {sum(u.get('completion_tokens') or 0 for u in usage)} ({reasoning})"
+
+
 def render(rows: list, materials: list, baseline: dict | None = None) -> str:
     kang = {m["id"]: m["reference"].get("kang_vqe_ground_state_probability") for m in materials}
     groups = {}
@@ -321,8 +331,9 @@ def render(rows: list, materials: list, baseline: dict | None = None) -> str:
         "",
         "## Per model (materials weighted equally)",
         "",
-        "| model | runs | valid | reproduced | mean NMAE | mean rho | MAE per material | extra requests | cost $ |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| model | runs | valid | reproduced | mean NMAE | mean rho | MAE per material | extra requests | "
+        "tokens in / out (reasoning) | cost $ |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for model in sorted({r["model"] for r in rows}):
         rs = [r for r in rows if r["model"] == model]
@@ -342,7 +353,8 @@ def render(rows: list, materials: list, baseline: dict | None = None) -> str:
         extra = sum(max(r.get("llm_requests", 0) - 1, 0) for r in rs)
         lines.append(
             f"| {model} | {len(rs)} | {sum('assessment' in r for r in rs)} | {reproduced}/{len(rs)} | "
-            f"{_fmt(nmae)} | {_fmt(rho)} | {maes} | {extra} | {sum(r['cost_usd'] for r in rs):.4f} |"
+            f"{_fmt(nmae)} | {_fmt(rho)} | {maes} | {extra} | {_tokens(rs)} | "
+            f"{sum(r['cost_usd'] for r in rs):.4f} |"
         )
     if baseline:
         maes = ", ".join(f"{mat} {_fmt(b['mae'], '.1f')}" for mat, b in sorted(baseline.items()))
@@ -350,7 +362,7 @@ def render(rows: list, materials: list, baseline: dict | None = None) -> str:
             f"| random catalogue design (baseline, {next(iter(baseline.values()))['n']} per material) | - | - | "
             f"{_fmt(_mean([b['reproduced_rate'] for b in baseline.values()]), '.0%')} | "
             f"{_fmt(_mean([b['nmae'] for b in baseline.values()]))} | "
-            f"{_fmt(_mean([b['spearman'] for b in baseline.values()]))} | {maes} | - | - |"
+            f"{_fmt(_mean([b['spearman'] for b in baseline.values()]))} | {maes} | - | - | - |"
         )
     lines += [
         "",
@@ -414,7 +426,14 @@ def main(argv=None) -> int:
     p.add_argument(
         "--reasoning-effort",
         choices=("low", "medium", "high"),
-        help="OpenRouter reasoning effort for A2",
+        help="OpenRouter reasoning effort for A2 (replaces --reasoning-max-tokens)",
+    )
+    p.add_argument(
+        "--reasoning-max-tokens",
+        type=int,
+        default=4000,
+        help="cap on A2 reasoning tokens (OpenRouter reasoning.max_tokens); 0 = the controls file's setting. "
+        "Measured 2026-12-01 on qwen3.8-flash: same quality as uncapped (9/9 reproduced) at ~1/5 of the tokens",
     )
     p.add_argument(
         "--rescore",
@@ -446,10 +465,24 @@ def main(argv=None) -> int:
         if args.qpu_python
         else None
     )
-    extra = {"reasoning": {"effort": args.reasoning_effort}} if args.reasoning_effort else {}
+    reasoning = (
+        {"effort": args.reasoning_effort}
+        if args.reasoning_effort
+        else {"max_tokens": args.reasoning_max_tokens}
+        if args.reasoning_max_tokens
+        else None
+    )
+
+    def controls_for(model: str):
+        ctl = load_controls(args.controls, {"openrouter": {"model": model}})
+        if reasoning:
+            # replaced, not merged: merging could mix effort and max_tokens, or a per-role mapping
+            ctl["openrouter"]["reasoning"] = reasoning
+        return ctl
+
     run_benchmark(
         load_materials(args.materials),
-        lambda m: load_controls(args.controls, {"openrouter": {"model": m, **extra}}),
+        controls_for,
         models,
         args.repeats,
         args.out,

@@ -515,11 +515,6 @@ def build_a67_packet(
             "role": "A67",
             "final_candidates": candidates,
             "structural_checks": checks,
-            "property_checks": [
-                c
-                for c in checks
-                if c["check"] in ("zeopp_pores", "pxrd_comparison", "nmr_comparison")
-            ],
             "energy_results": {
                 "base_pool_minima_eV": report.get("base_pool_minima_eV"),
                 "corrected_pool_minima_eV": report.get("corrected_pool_minima_eV"),

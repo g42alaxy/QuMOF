@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 
 from ..contract import PipelineError
+from .contracts import SCHEMAS
 
 DEFAULTS = {
     "openrouter": {
@@ -159,6 +160,19 @@ class Controls:
                 (
                     "INVALID_MAX_TOKENS",
                     "openrouter.max_tokens needs positive integers for A1, A2, A67, A4",
+                )
+            )
+        reasoning = o["reasoning"]
+        if (
+            isinstance(reasoning, dict)
+            and set(reasoning) & set(SCHEMAS)
+            and not set(reasoning) <= set(SCHEMAS)
+        ):
+            errs.append(
+                (
+                    "INVALID_REASONING",
+                    "openrouter.reasoning: one setting ({effort: ...} or {max_tokens: ...}) or a mapping "
+                    f"from roles ({', '.join(SCHEMAS)}) to settings, not both",
                 )
             )
         if self.data["orchestration"]["engine"] not in ENGINES:
