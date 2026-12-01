@@ -430,12 +430,26 @@ def _record_line(n: int, r: dict) -> str:
     )
 
 
+def candidate_labels(packet: dict) -> dict:
+    """{candidate label (C1, C2, ...): arrangement ID} for an A67 packet."""
+    return {
+        c["candidate_id"]: c.get("configuration_id") or c.get("orbit_id") or c["candidate_id"]
+        for c in packet["final_candidates"]
+    }
+
+
 def render_assessment(assessment: dict, packet: dict, validation: dict) -> str:
     """Markdown with [[passage_id]] / [[record_id]] expanded to numbered references from the evidence packet only."""
     sources = {s["source_id"]: s for s in packet["literature_evidence"]["sources"]}
     passages = {p["passage_id"]: p for p in packet["literature_evidence"]["passages"]}
     records = {r["record_id"]: r for r in packet["dataset_evidence"]["records"]}
     metrics = {m["metric_id"]: m for m in packet["comparison_metrics"]}
+    arrangement = candidate_labels(packet)
+
+    def label(cid: str) -> str:
+        full = arrangement.get(cid, cid)
+        return f"{cid} ({full})" if full != cid else cid
+
     order: list = []
 
     def number(sid: str) -> int:
@@ -471,7 +485,8 @@ def render_assessment(assessment: dict, packet: dict, validation: dict) -> str:
         "|---|---|---|---|",
     ]
     lines += [
-        f"| {c['candidate_id']} | {c['structural_verdict']} | {', '.join(c['issue_codes'])} | {len(c['check_refs'])} |"
+        f"| {label(c['candidate_id'])} | {c['structural_verdict']} | {', '.join(c['issue_codes'])} | "
+        f"{len(c['check_refs'])} |"
         for c in assessment["candidates"]
     ]
     if comparisons:
@@ -483,7 +498,7 @@ def render_assessment(assessment: dict, packet: dict, validation: dict) -> str:
             "|---|---|---|---|---|---|",
         ]
         lines += [
-            f"| {c['candidate_id']} | [{number(c['source_id'])}] | {c['axis']} | {c['comparability']} | "
+            f"| {label(c['candidate_id'])} | [{number(c['source_id'])}] | {c['axis']} | {c['comparability']} | "
             + ", ".join(
                 f"{metrics[m]['quantity']} {metrics[m]['difference']:+g} {metrics[m]['unit']}"
                 for m in c["metric_refs"]

@@ -191,10 +191,15 @@ def test_a4_revises_an_inadequate_hamiltonian_and_the_second_pass_succeeds(tmp_p
         "A67": [scripted_a67] * 2,
         "A4": [scripted_a4] * 2,
     }
-    summary = AgentRun(
-        PROJECT, controls, tmp_path / "run", case="higher_order", client=ReplayClient(script)
-    ).run("sequential")
+    client = ReplayClient(script)
+    summary = AgentRun(PROJECT, controls, tmp_path / "run", case="higher_order", client=client).run(
+        "sequential"
+    )
     first, second = summary["optimisation"]
+    # A4 sees A67's verdicts under the arrangement IDs, not A67's C1, C2 labels (the first pass has no candidates)
+    a4 = json.loads([r for r in client.requests if r["role"] == "A4"][-1]["messages"][1]["content"])
+    ids = [c["candidate_id"] for c in a4["assessment"]["candidates"]]
+    assert ids and all(i.startswith(("ring12:", "prism6:")) for i in ids)
     assert first["decision"] == "REVISE_HAMILTONIAN" and first["executed"]
     assert all("M2_pairs_and_triplets" in models for models in first["model_grid_after"].values())
     assert second["decision"] == "ACCEPT" and summary["hamiltonian_revisions"] == 1

@@ -223,6 +223,7 @@ def main(argv=None) -> int:
     sys.path.insert(0, str(REPO / "src"))
     from design_bench import kang_packet, kang_spectrum, load_materials, run_one
 
+    from qumof.agents.client import OpenRouterClient
     from qumof.agents.controls import load_controls
     from qumof.agents.design import compile_design, evaluate_polynomial, feasible_states
 
@@ -237,28 +238,23 @@ def main(argv=None) -> int:
     models = [m for m in args.models.split(",") if m]
     jobs = [("kang_control", 0)] + [(m, r) for m in models for r in range(args.repeats)]
     log(f"A2 design + QUBO/QAOA: {len(jobs)} runs")
+
+    def controls_for(model: str):
+        ctl = load_controls(args.controls, {"openrouter": {"model": model}})
+        # replaced, not merged into the controls file's setting; the cap design_bench.py uses by default
+        ctl["openrouter"]["reasoning"] = {"max_tokens": 4000}
+        return ctl
+
     with ThreadPoolExecutor(max_workers=6) as pool:
         rows = list(
             pool.map(
                 lambda j: run_one(
                     material,
-                    None
-                    if j[0] == "kang_control"
-                    else load_controls(
-                        args.controls,
-                        {"openrouter": {"model": j[0], "reasoning": {"effort": "low"}}},
-                    ),
+                    None if j[0] == "kang_control" else controls_for(j[0]),
                     j[0],
                     j[1],
                     out / "design",
-                    None
-                    if j[0] == "kang_control"
-                    else __import__("qumof.agents.client", fromlist=["x"]).OpenRouterClient(
-                        load_controls(
-                            args.controls,
-                            {"openrouter": {"model": j[0], "reasoning": {"effort": "low"}}},
-                        )
-                    ),
+                    None if j[0] == "kang_control" else OpenRouterClient(controls_for(j[0])),
                 ),
                 jobs,
             )

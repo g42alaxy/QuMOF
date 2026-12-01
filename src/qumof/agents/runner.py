@@ -47,6 +47,7 @@ from .contracts import ROLE_ACTION
 from .datasets import gather_datasets
 from .literature import LocalPapers, ValencyMCP, gather_evidence
 from .validate import (
+    candidate_labels,
     render_assessment,
     validate_assessment,
     validate_hamiltonian_proposal,
@@ -418,6 +419,7 @@ class AgentRun:
             )
         except AgentCallError as exc:
             return self._stop(exc.code, exc.detail)
+        labels = candidate_labels(packet)
         suffix = f"_round{round_index}" if round_index else ""
         (self.run_dir / f"assessment{suffix}.json").write_text(
             json.dumps({"assessment": output, "validation": v}, indent=2) + "\n"
@@ -435,7 +437,14 @@ class AgentRun:
                 "n_metrics": len(datasets["metrics"]),
                 "dataset_gaps": datasets["gaps"],
             },
-            "assessment_output": {k: v_ for k, v_ in output.items() if k != "report_markdown"},
+            # A4 names candidates by arrangement ID, not by A67's C1, C2 labels
+            "assessment_output": {
+                **{k: v_ for k, v_ in output.items() if k != "report_markdown"},
+                "candidates": [
+                    {**c, "candidate_id": labels.get(c["candidate_id"], c["candidate_id"])}
+                    for c in output["candidates"]
+                ],
+            },
         }
 
     @staticmethod
@@ -521,6 +530,7 @@ class AgentRun:
             "llm_request_ceiling": self.controls.max_llm_requests,
             "extra_request_used": self.ledger.extra_used,
             "cache_hits": sum(1 for e in self.ledger.entries if e.get("cache_hit")),
+            "llm_usage": self.ledger.usage_by_role(),
             "retrieval_requests": (state.get("evidence") or {}).get("retrieval_requests", 0),
             "stop": state.get("stop"),
             "design_brief": self.brief,

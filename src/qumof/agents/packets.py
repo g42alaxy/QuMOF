@@ -435,17 +435,16 @@ def fit_diagnostics(report: dict, pipeline_dir) -> dict:
 
 
 def candidate_rows(report: dict, top_k: int) -> list:
+    """The top candidates labelled C1, C2, ...: A67 copies the label into every verdict, check ref and comparison,
+    and long near-identical arrangement IDs were miscopied. configuration_id / orbit_id stay in the row."""
     ranking = report.get("corrected_ranking") or report.get("base_ranking") or []
-    rows = []
-    for row in ranking[:top_k]:
-        cid = row.get("configuration_id") or row.get("orbit_id")
-        rows.append(
-            {
-                "candidate_id": cid,
-                **{k: v for k, v in row.items() if not isinstance(v, (dict, list))},
-            }
-        )
-    return rows
+    return [
+        {
+            **{k: v for k, v in row.items() if not isinstance(v, (dict, list))},
+            "candidate_id": f"C{n}",
+        }
+        for n, row in enumerate(ranking[:top_k], 1)
+    ]
 
 
 def _structural_checks(spec, report: dict, candidates: list, pipeline_dir, required: tuple) -> list:

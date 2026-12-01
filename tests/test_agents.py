@@ -197,6 +197,7 @@ def test_normal_run_makes_three_requests_and_reproduces_the_deterministic_result
         and not summary["extra_request_used"]
     )
     assert [r["role"] for r in client.requests] == ["A1", "A2", "A67"]
+    assert summary["llm_usage"]["total"]["requests"] == 3  # replay answers carry no token counts
     report = json.loads((tmp_path / "run/pipeline/report.json").read_text())
     baseline = run_pipeline(
         load_project(PROJECT, correction_mode="topology_dependent"), tmp_path / "baseline"
@@ -225,6 +226,13 @@ def test_normal_run_makes_three_requests_and_reproduces_the_deterministic_result
         "[[" not in p["text"] for p in a67_packet["literature_evidence"]["passages"]
     )  # citation injection stripped
     assert a67_packet["literature_evidence"]["sources"][0]["alias"] == "Kang"
+    # A67 sees short candidate labels; the arrangement IDs stay in the packet and in the report
+    first = a67_packet["final_candidates"][0]
+    assert first["candidate_id"] == "C1" and first["configuration_id"].startswith(
+        ("ring12:", "prism6:")
+    )
+    assert all(c["check_id"].startswith("C") for c in a67_packet["structural_checks"])
+    assert f"| C1 ({first['configuration_id']}) |" in md
 
 
 def test_inadequate_family_uses_the_single_expansion_request(tmp_path):
@@ -618,8 +626,9 @@ def test_openrouter_request_follows_the_guide(monkeypatch, tmp_path):
     sent = {}
 
     class Response:
-        def __init__(self, status, body):
+        def __init__(self, status, body, headers=None):
             self.status_code, self._body, self.text = status, body, json.dumps(body)
+            self.headers = headers or {}
 
         def iter_content(self, size):
             yield b"   "  # keep-alive whitespace before the body, as OpenRouter sends
@@ -676,6 +685,29 @@ def test_openrouter_request_follows_the_guide(monkeypatch, tmp_path):
     for code in ("OUTPUT_TRUNCATED", "API_AUTH_ERROR"):
         with pytest.raises(AgentCallError, match=code):
             client.complete("A1", [], 500)
+    replies = [Response(429, {"error": "rate limited"}, {"Retry-After": "7"})]
+    with pytest.raises(AgentCallError, match="API_TRANSIENT") as caught:
+        client.complete("A1", [], 500)
+    assert caught.value.meta["retry_after"] == "7"
+
+
+def test_transient_failures_wait_before_the_retry(monkeypatch, tmp_path):
+    slept = []
+    monkeypatch.setattr(client_mod.time, "sleep", slept.append)
+
+    def ask(error):
+        ledger = client_mod.Ledger(tmp_path / "ledger.json", True)
+        client = ReplayClient({"A1": [error, a1()]})
+        output, _ = client_mod.call_role(
+            "A1", {}, client=client, ledger=ledger, cache=client_mod.Cache(None), max_tokens=100
+        )
+        return output
+
+    assert ask(AgentCallError("API_TRANSIENT", "429", {"retry_after": "2"}))["status"] == "OK"
+    ask(AgentCallError("API_TRANSIENT", "deadline 600 s exceeded"))  # no Retry-After
+    ask(AgentCallError("API_TRANSIENT", "503", {"retry_after": "3600"}))  # capped
+    ask("{not json")  # a repair is not a rate limit: no wait
+    assert slept == [2.0, client_mod.RETRY_DELAY_S, client_mod.MAX_RETRY_DELAY_S]
 
 
 def test_controls_use_environment_secrets_and_never_expose_them(monkeypatch, tmp_path):
@@ -700,6 +732,32 @@ def test_controls_use_environment_secrets_and_never_expose_them(monkeypatch, tmp
     ) and load_controls(path, {"budget": {"max_llm_requests": 5}}).errors()[0][
         0
     ] == "INVALID_BUDGET"
+
+
+def test_ledger_sums_tokens_and_cost_per_role(tmp_path):
+    ledger = client_mod.Ledger(tmp_path / "ledger.json", True)
+    usage = {
+        "prompt_tokens": 100,
+        "completion_tokens": 50,
+        "completion_tokens_details": {"reasoning_tokens": 40},
+        "cost": 0.001,
+    }
+    ledger.record({"role": "A2", "cache_hit": False, "usage": usage})
+    ledger.record({"role": "A2", "cache_hit": False, "usage": usage})
+    ledger.record({"role": "A67", "cache_hit": False, "error": {"code": "API_TRANSIENT"}})
+    ledger.record(
+        {"role": "A1", "cache_hit": True, "upstream": {"usage": usage}}
+    )  # not billed again
+    totals = ledger.usage_by_role()
+    assert totals["A2"] == {
+        "requests": 2,
+        "prompt_tokens": 200,
+        "completion_tokens": 100,
+        "reasoning_tokens": 80,
+        "cost_usd": 0.002,
+    }
+    assert totals["A67"]["requests"] == 1 and "A1" not in totals
+    assert totals["total"]["requests"] == 3 and totals["total"]["completion_tokens"] == 100
 
 
 def test_reasoning_can_be_set_per_role(monkeypatch, tmp_path):

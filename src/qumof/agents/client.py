@@ -18,6 +18,7 @@ from ..contract import PipelineError, canonical_json, content_hash
 from .contracts import CONTRACT_VERSION, PROMPT_VERSION, PROMPTS, SCHEMAS, transport_schema
 
 RETRY_TRANSIENT = {"API_TRANSIENT"}
+RETRY_DELAY_S, MAX_RETRY_DELAY_S = 5.0, 60.0
 REPAIRABLE = {"INVALID_JSON", "SCHEMA_VIOLATION", "OUTPUT_TRUNCATED"}
 
 
@@ -127,7 +128,9 @@ class OpenRouterClient:
         if status == 402:
             raise AgentCallError("API_PAYMENT_REQUIRED", "insufficient OpenRouter credits")
         if status in (408, 429) or status >= 500:
-            raise AgentCallError("API_TRANSIENT", str(status))
+            raise AgentCallError(
+                "API_TRANSIENT", str(status), {"retry_after": response.headers.get("Retry-After")}
+            )
         if status == 404:
             raise AgentCallError(
                 "API_NO_COMPATIBLE_ENDPOINT",
@@ -230,6 +233,33 @@ class Ledger:
         self.entries[-1]["app_validation"] = {"status": "REJECTED", "errors": errors}
         self.save()
 
+    def usage_by_role(self) -> dict:
+        """Tokens and cost of the requests made (cache hits excluded) per role, and in total."""
+        out: dict = {}
+        for e in self.entries:
+            if e.get("cache_hit"):
+                continue
+            u = e.get("usage") or {}
+            for key in (e["role"], "total"):
+                row = out.setdefault(
+                    key,
+                    {
+                        "requests": 0,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "reasoning_tokens": 0,
+                        "cost_usd": 0.0,
+                    },
+                )
+                row["requests"] += 1
+                row["prompt_tokens"] += u.get("prompt_tokens") or 0
+                row["completion_tokens"] += u.get("completion_tokens") or 0
+                row["reasoning_tokens"] += (u.get("completion_tokens_details") or {}).get(
+                    "reasoning_tokens"
+                ) or 0
+                row["cost_usd"] = round(row["cost_usd"] + (u.get("cost") or 0), 6)
+        return {k: out[k] for k in sorted(out, key=lambda k: k == "total")}  # total last
+
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(
@@ -255,6 +285,15 @@ class Cache:
             (self.dir / f"{key}.json").write_text(
                 json.dumps({"output": output, "meta": meta}, indent=2) + "\n"
             )
+
+
+def retry_delay(retry_after) -> float:
+    """Seconds to wait before retrying a transient failure: the server's Retry-After when it is a number of
+    seconds (capped), otherwise a fixed pause, so the one retry does not hit the same rate limit at once."""
+    try:
+        return min(max(float(retry_after), 0.0), MAX_RETRY_DELAY_S)
+    except (TypeError, ValueError):
+        return RETRY_DELAY_S
 
 
 def cache_key(role: str, packet: dict, client) -> str:
@@ -353,6 +392,8 @@ def call_role(
                         "Return one corrected, complete JSON object.",
                     },
                 ]
+            if exc.code in RETRY_TRANSIENT:
+                time.sleep(retry_delay(meta.get("retry_after")))
             if exc.code == "OUTPUT_TRUNCATED":
                 # reasoning used up max_tokens; the same request would likely be cut off again, so cap the
                 # reasoning to leave room for the answer (OpenRouter reasoning.max_tokens)

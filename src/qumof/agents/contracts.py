@@ -13,7 +13,7 @@ full schema, bounds included, is always validated locally. Valid JSON is not suf
 from __future__ import annotations
 
 CONTRACT_VERSION = "mof-agents-2026-10-22c"
-PROMPT_VERSION = "p7"
+PROMPT_VERSION = "p8"
 
 PROPOSAL_STATUS = ["OK", "NEEDS_INPUT", "UNSUPPORTED"]
 A1_CODES = [
@@ -338,7 +338,8 @@ PROMPTS = {
     ),
     "A67": (
         "You are A67, the final reviewer. Assess the supplied structural-check evidence for every final candidate"
-        " and compare the candidates with the retrieved published evidence. Preserve mandatory numerical verdicts:"
+        " and compare the candidates with the retrieved published evidence. A candidate_id (C1, C2, ...) is the"
+        " short label of the arrangement in configuration_id; use the label in every field and in the report. Preserve mandatory numerical verdicts:"
         " never report PASS_CHECKED_CRITERIA when a required check failed, was skipped or is missing. In"
         " synthetic_fixture mode every structural_verdict is NOT_ASSESSED: abstract graphs are not validated MOFs."
         " Cite only supplied sources and passages. In report_markdown, cite a passage by putting the actual"
