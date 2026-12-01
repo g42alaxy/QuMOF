@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import json
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,11 @@ class TopologySpec:
             )
         except (KeyError, TypeError) as exc:
             raise PipelineError("MALFORMED_TOPOLOGY", f"{d.get('topology_id')}: {exc!r}") from exc
+
+    @cached_property
+    def cluster_index(self) -> dict:
+        """{name: (kind, distance, terms)} of ``clusters``, built once per instance (fields are frozen)."""
+        return {name: (kind, distance, terms) for name, kind, distance, terms in self.clusters}
 
 
 @dataclass(frozen=True)

@@ -25,7 +25,7 @@ from itertools import product
 
 from .configuration_model import predict
 from .contract import PipelineError, StageStatus, bit_string, make_record
-from .encoding import evaluate_encoding, one_hot_states
+from .encoding import _IntPoly, complete_assignment, one_hot_states
 from .structures import n_ones_of, require_single_count
 
 PROTOCOL_REQUIRED = ("layers", "shots", "seeds", "restarts", "max_evaluations")
@@ -195,9 +195,9 @@ def run_qaoa(spec, topo, hamiltonian: dict, encoding: dict, protocol: dict, seed
             topo.n_sites, [topo.n_sites - n_ones_of(spec, topo), n_ones_of(spec, topo)]
         )
     ]
-    encoded = [
-        evaluate_encoding(encoding, s) for s in states
-    ]  # what the device's phase separator implements
+    evaluate = _IntPoly(encoding)
+    # what the device's phase separator implements
+    encoded = [evaluate(complete_assignment(encoding, s)) for s in states]
     physical = [predict(hamiltonian, topo, s) for s in states]
     for s, e, p in zip(states, encoded, physical, strict=False):
         # the penalty vanishes on feasible states, so any difference is a bit-order/ancilla error

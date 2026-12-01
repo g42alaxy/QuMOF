@@ -181,6 +181,48 @@ def test_transfer_check_reports_failure_of_a_wrong_model(c_run):
     )
 
 
+def test_transfer_status_separates_measured_failures_from_missing_evidence(c_run):
+    spec, run_dir, _ = c_run
+    good = load_artifacts(run_dir, "SupercellTransferReport")[0]
+    ham = next(
+        h for h in load_artifacts(run_dir, "HamiltonianArtifact") if h["topology_id"] == "toy_pcu"
+    )
+    wrong = {
+        **ham,
+        "coefficients_exact": [ham["coefficients_exact"][0]]
+        + [str(Fraction(c) * 50) for c in ham["coefficients_exact"][1:]],
+    }
+    native = [
+        json.loads(
+            (
+                run_dir / "artifacts" / (r["calculation_result_id"].replace(":", "__") + ".json")
+            ).read_text()
+        )
+        for r in good["native"]
+    ]
+    failed_native = {"status": "FAILED", "configuration_id": "x", "failure": None}
+    ok = {"status": "SUCCEEDED", "base_energy_exact": "1", "configuration_id": "w"}
+    agree = {"working_result": ok, "transfer_result": ok}
+    job_failed = {
+        "working_result": ok,
+        "transfer_result": {"status": "FAILED", "configuration_id": "t"},
+    }
+    cell = spec.physical["transfer_topologies"]["toy_pcu"][0]
+
+    def status(model, replicated, natives):
+        return transfer.transfer_report(
+            spec, spec.topologies["toy_pcu"], cell, model, replicated, natives
+        )["status"]
+
+    assert status(ham, [agree], native) == "COMPLETED"
+    # A calculation that did not finish, or a check without any evidence, is not a measured failure.
+    assert status(ham, [agree, job_failed], native) == "INCOMPLETE"
+    assert status(ham, [agree], []) == "INCOMPLETE"
+    assert status(ham, [], native) == "INCOMPLETE"
+    # A measured disagreement is reported even when other calculations are missing.
+    assert status(wrong, [agree], [*native, failed_native]) == "TRANSFER_VALIDATION_FAILED"
+
+
 def test_native_transfer_states_are_not_replicas(c_run):
     spec, _, _ = c_run
     cell = spec.physical["transfer_topologies"]["toy_pcu"][0]
@@ -468,6 +510,11 @@ def test_structure_validation_reports_tools_and_catches_overlaps(c_run, monkeypa
             {"protocols": {"validation": {"reference_phases": "materials_project"}}},
             "UNSUPPORTED_REFERENCE_SET",
             "protocols.validation.reference_phases",
+        ),
+        (
+            {"protocols": {"acquisition": {"top_k_unique_orbits_per_topology": 0}}},
+            "SCIENTIFIC_SPEC_MISSING",
+            "protocols.acquisition.top_k_unique_orbits_per_topology",
         ),
     ],
 )

@@ -18,6 +18,7 @@ Every solver reads h1, h2, E_core and the electron counts from the same artifact
 
 from __future__ import annotations
 
+import math
 import random
 import time
 from itertools import combinations
@@ -199,7 +200,6 @@ def _uccsd_generators(norb: int, nelec, dets: list):
 
 def vqe_simulation(artifact: dict, seed: int = 0, max_iterations: int = 200) -> dict:
     np = _np()
-    from scipy.linalg import expm
     from scipy.optimize import minimize
 
     h1, h2, ecore, nelec, norb = _problem(artifact)
@@ -209,27 +209,58 @@ def vqe_simulation(artifact: dict, seed: int = 0, max_iterations: int = 200) -> 
     reference = np.zeros(len(dets))
     reference[dets.index(hf)] = 1.0
     gens = _uccsd_generators(norb, nelec, dets)
-    calls = {"n": 0}
+    # A single excitation T (T^2 = 0, T T^T T = T) gives G = T - T^T with G^3 = -G, so exactly
+    # exp(tG) = I + sin(t) G + 2 sin^2(t/2) G^2. Checked, so no other generator can use the formula.
+    squares = [g @ g for g in gens]
+    for k, (g, g2) in enumerate(zip(gens, squares, strict=True)):
+        if not np.array_equal(g @ g2, -g):
+            raise PipelineError("VQE_GENERATOR_NOT_AN_EXCITATION", f"generator {k}: G^3 != -G")
+    # The objective is E - E_ref (reference determinant energy): same minimiser, since psi stays normalised,
+    # but float resolution set by the correlation energy, not by the total energy (10^3 Ha for metal clusters),
+    # which with finite differences left gradients far above gtol and stopped BFGS short of the minimum.
+    i_ref = dets.index(hf)
+    shifted = ham - ham[i_ref, i_ref] * np.eye(len(dets))
+    calls = {"energy": 0, "gradient": 0}
 
-    def state(theta):
-        psi = reference
-        for g, t in zip(gens, theta, strict=False):
-            psi = expm(t * g) @ psi
-        return psi
+    def states(theta) -> list:
+        """psi after each factor: states[0] is the reference, states[-1] the ansatz state."""
+        out = [reference]
+        for g, g2, t in zip(gens, squares, theta, strict=False):
+            psi = out[-1]
+            out.append(psi + math.sin(t) * (g @ psi) + 2 * math.sin(t / 2) ** 2 * (g2 @ psi))
+        return out
 
     def energy(theta):
-        calls["n"] += 1
-        psi = state(theta)
-        return float(psi @ ham @ psi)
+        calls["energy"] += 1
+        psi = states(theta)[-1]
+        return float(psi @ shifted @ psi)
+
+    def gradient(theta):
+        """Adjoint: dE/dt_k = 2 lam_k . G_k psi_k with lam = H psi pulled back by U_k^T = U_k(-t)."""
+        calls["gradient"] += 1
+        psis = states(theta)
+        lam = shifted @ psis[-1]
+        grad = np.empty(len(gens))
+        for k in range(len(gens) - 1, -1, -1):
+            g, g2, t = gens[k], squares[k], theta[k]
+            grad[k] = 2 * lam @ (g @ psis[k + 1])
+            lam = lam - math.sin(t) * (g @ lam) + 2 * math.sin(t / 2) ** 2 * (g2 @ lam)
+        return grad
 
     t0 = time.perf_counter()
     x0 = np.random.default_rng(seed).normal(scale=1e-2, size=len(gens))
-    opt = minimize(energy, x0, method="BFGS", options={"maxiter": max_iterations, "gtol": 1e-9})
-    psi = state(opt.x)
+    opt = minimize(
+        energy,
+        x0,
+        jac=gradient,
+        method="BFGS",
+        options={"maxiter": max_iterations, "gtol": 1e-9},
+    )
+    psi = states(opt.x)[-1]
     return _result(
         artifact,
         "vqe_simulation",
-        opt.fun,
+        float(psi @ ham @ psi),
         StageStatus.COMPLETED.value,
         exactness="VARIATIONAL_UPPER_BOUND",
         mapping="Jordan-Wigner",
@@ -245,9 +276,11 @@ def vqe_simulation(artifact: dict, seed: int = 0, max_iterations: int = 200) -> 
         n_parameters=len(gens),
         parameters=[round(float(t), 10) for t in opt.x],
         optimizer={
-            "method": "BFGS (finite-difference gradient)",
+            "method": "BFGS (analytic adjoint gradient)",
+            "objective": "E - E(reference determinant), minimised; energy_Ha is the total E",
             "seed": seed,
-            "energy_evaluations": calls["n"],
+            "energy_evaluations": calls["energy"],
+            "gradient_evaluations": calls["gradient"],
             "converged": bool(opt.success),
         },
         simulator="exact statevector within the particle-number sector (no shot noise)",

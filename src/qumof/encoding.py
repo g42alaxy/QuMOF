@@ -217,10 +217,6 @@ class _IntPoly:
         return Fraction(sum(c for m, c in self.terms if mask & m == m), self.scale)
 
 
-def evaluate_encoding(encoding: dict, bits) -> Fraction:
-    return _IntPoly(encoding)(complete_assignment(encoding, bits))
-
-
 def _ancilla_coefficients(encoding: dict) -> dict:
     """For each ancilla y: (linear coefficient, {original variable: coefficient of y * x_v})."""
     out = {

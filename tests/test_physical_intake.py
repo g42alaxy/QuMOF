@@ -3,7 +3,9 @@
 Structures here are the SYNTHETIC toy from tests/toy_framework.py; they test plumbing, not chemistry.
 """
 
+import itertools
 import json
+import math
 import random
 from collections import Counter
 
@@ -14,7 +16,7 @@ from toy_framework import toy_cif, write_toy_project
 from qumof import structures
 from qumof.cif import parse_cif, write_cif
 from qumof.contract import PipelineError
-from qumof.framework import build_framework
+from qumof.framework import _close_pairs, build_framework, frac_to_cart
 from qumof.intake import load_project, validate_project
 from qumof.orchestrator import run_pipeline
 from qumof.project_spec import REQUIRED_FIELDS, parse_formula
@@ -186,6 +188,24 @@ def test_cif_parse_expands_symmetry_and_keeps_provenance():
         ][0]
         == 8.1
     )
+
+
+def test_close_pairs_finds_every_image_in_cells_narrower_than_the_cutoff():
+    # Cell widths ~2 A < 4.5 A cutoff: neighbours sit two and more cells away, not only in the 27 nearest images.
+    lattice = ((2.0, 0.0, 0.0), (0.3, 2.1, 0.0), (0.2, 0.4, 2.2))
+    fracs = [(0.0, 0.0, 0.0), (0.5, 0.4, 0.3)]
+    structure = {"lattice": lattice, "atoms": [{"frac": f} for f in fracs]}
+    cutoff = 4.5
+    found = {(i, j, img) for i, j, img, _ in _close_pairs(structure, lambda i, j: cutoff, cutoff)}
+    expected = set()
+    for i, j in ((0, 0), (0, 1), (1, 1)):
+        for img in itertools.product(range(-4, 5), repeat=3):
+            if i == j and img == (0, 0, 0):
+                continue
+            d = [fracs[j][k] + img[k] - fracs[i][k] for k in range(3)]
+            if math.dist(frac_to_cart(lattice, d), (0, 0, 0)) <= cutoff:
+                expected.add((i, j, img))
+    assert found == expected
 
 
 def test_known_parent_gives_checked_slot_lattice(tmp_path):
