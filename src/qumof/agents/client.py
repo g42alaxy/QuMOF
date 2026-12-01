@@ -211,6 +211,11 @@ class Ledger:
         self.entries.append(entry)
         self.save()
 
+    def note_rejection(self, errors: list) -> None:
+        """Application validation rejected the output of the last entry: keep why (a repair request sends it)."""
+        self.entries[-1]["app_validation"] = {"status": "REJECTED", "errors": errors}
+        self.save()
+
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(
@@ -332,6 +337,7 @@ def call_role(
                     },
                 ]
             purpose = "retry"
+            base["purpose"] = purpose
             continue
         meta = {
             **meta,

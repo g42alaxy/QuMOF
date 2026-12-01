@@ -32,12 +32,16 @@ Every run is reproducible: immutable artifacts, an event log, and a deterministi
 
 - The agents make judgement calls only. All numbers come from code, and every agent answer is checked against a
   strict JSON schema before it is used.
-- A normal run makes three LLM requests (A1, A2, A3) through OpenRouter. At most one extra request is allowed, either
-  to repair an invalid answer or to run the A4 loop.
+- A normal run makes three LLM requests (A1, A2, A3) through OpenRouter. At most one extra request is allowed: it
+  repairs an invalid answer, retries a transient failure or, if enabled, asks A2 again for a new model family when
+  the fitted one is inadequate (the "A2 expansion").
+- A4 is off by default. With `budget.max_optimisation_rounds: N` (1-3), A4 runs after every A3 assessment and may
+  revise the Hamiltonian; each revision reruns the pipeline from fitting, then A3 and A4 again. Such a run makes up to
+  4 + 2N normal requests.
 - **The agents are optional.** `qumof run` executes the same stages without any LLM. The project file then fixes
   which topologies and models to use.
-- Two roles have different names in the code. A3 is called `A67`, and A4 is the "A2 expansion" step
-  (`node_a2_expand` in [agents/runner.py](src/qumof/agents/runner.py)).
+- A3 is called `A67` in the code. The nodes in [agents/runner.py](src/qumof/agents/runner.py) are `node_a67` (A3),
+  `node_a4` (A4) and `node_a2_expand` (the A2 expansion).
 
 ## Results
 
@@ -196,7 +200,9 @@ PYTHONPATH=src python -m qumof agents --project mof_no_agent_fixture/project.jso
 PYTHONPATH=src python -m qumof agents-eval --project mof_no_agent_fixture/project.json
 ```
 
-To turn on the A4 feedback loop, set `budget.allow_model_expansion: true` in `controls.yaml`.
+To turn on the A4 feedback loop, set `budget.max_optimisation_rounds` to 1-3 and `budget.max_llm_requests` to
+4 + 2 × rounds in `controls.yaml` (for example 1 and 6). To let the extra request ask A2 again after an inadequate model
+family, set `budget.allow_model_expansion: true`.
 
 ### 7. Benchmark: Kang et al. (2025)
 

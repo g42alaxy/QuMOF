@@ -428,12 +428,14 @@ def main(argv=None) -> int:
         print((Path(args.out) / "results.md").read_text())
         return 0
     models = [] if args.control_only else [m for m in args.models.split(",") if m]
-    if models and controls.errors():
+    # the benchmark makes no literature lookups, so a missing Valency token is not an error here
+    errors = [(c, f) for c, f in controls.errors() if c != "MISSING_VALENCY_TOKEN"]
+    if models and errors:
         print(
             json.dumps(
                 {
                     "error": "INVALID_CONTROLS",
-                    "fields": [{"code": c, "field": f} for c, f in controls.errors()],
+                    "fields": [{"code": c, "field": f} for c, f in errors],
                 }
             ),
             file=sys.stderr,

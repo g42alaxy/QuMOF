@@ -301,6 +301,8 @@ def ask_design(
         "A2_design", packet, client=client, ledger=ledger, cache=cache, max_tokens=max_tokens
     )
     validation = validate_design(output, packet)
+    if validation["status"] == "REJECTED":
+        ledger.note_rejection(validation["errors"])
     if validation["status"] == "REJECTED" and ledger.extra_available:
         detail = "; ".join(f"{e['code']}: {e['detail']}" for e in validation["errors"])
         repair = [
@@ -322,4 +324,6 @@ def ask_design(
             repair=repair,
         )
         validation = validate_design(output, packet)
+        if validation["status"] == "REJECTED":
+            ledger.note_rejection(validation["errors"])
     return output, meta, validation

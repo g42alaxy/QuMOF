@@ -274,6 +274,17 @@ def test_invalid_setup_is_repaired_once_then_the_budget_stops_the_run(tmp_path):
         and summary["llm_requests"] == 4
         and summary["extra_request_used"]
     )
+
+    def a1_rejections(name):
+        ledger = json.loads((tmp_path / name / "agent/ledger.json").read_text())
+        return [
+            {e["code"] for e in (x.get("app_validation") or {}).get("errors", [])}
+            for x in ledger["entries"]
+            if x["role"] == "A1"
+        ]
+
+    # the ledger says why the repair request was made
+    assert a1_rejections("repaired") == [{"OMITTED_FRAMEWORK"}, set()]
     bad_counts = [{"species_id": "A", "count": 7}, {"species_id": "B", "count": 5}]
     summary, _ = run_agents(
         tmp_path, {"A1": [a1(("ring12",)), a1(counts=bad_counts)]}, name="stopped"
@@ -281,6 +292,7 @@ def test_invalid_setup_is_repaired_once_then_the_budget_stops_the_run(tmp_path):
     assert summary["status"] == "STOPPED" and summary["stop"]["code"] == "A1_REJECTED"
     assert {e["code"] for e in summary["stop"]["detail"]} == {"COUNT_MISMATCH"}
     assert not (tmp_path / "stopped/pipeline").exists() and summary["llm_requests"] == 2
+    assert a1_rejections("stopped") == [{"OMITTED_FRAMEWORK"}, {"COUNT_MISMATCH"}]
 
 
 def test_needs_input_is_a_compact_stop_state(tmp_path):
@@ -315,6 +327,7 @@ def test_transport_failures_respect_the_request_budget(tmp_path, error, requests
         if e["role"] == "A1"
     ]
     assert len(a1_entries) == requests
+    assert [e["purpose"] for e in a1_entries] == ["initial", "retry"][:requests]
     assert (summary["stop"] or {}).get("code") == code
 
 
@@ -668,6 +681,11 @@ def test_controls_use_environment_secrets_and_never_expose_them(monkeypatch, tmp
     ) and load_controls(path, {"budget": {"max_llm_requests": 5}}).errors()[0][
         0
     ] == "INVALID_BUDGET"
+
+
+def test_controls_example_is_a_valid_budget():
+    errors = load_controls(REPO / "controls_example.yaml").errors(need_llm=False)
+    assert "INVALID_BUDGET" not in {code for code, _ in errors}
 
 
 def test_agent_plan_requires_the_agent_policy():

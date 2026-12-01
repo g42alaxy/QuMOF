@@ -118,6 +118,8 @@ class AgentRun:
             purpose=purpose,
         )
         validation = validate(output, packet)
+        if validation["status"] == "REJECTED":
+            self.ledger.note_rejection(validation["errors"])
         if (
             validation["status"] == "REJECTED"
             and not meta.get("cache_hit")
@@ -143,6 +145,8 @@ class AgentRun:
                 repair=repair,
             )
             validation = validate(output, packet)
+            if validation["status"] == "REJECTED":
+                self.ledger.note_rejection(validation["errors"])
         if validation["status"] != "REJECTED" and not meta.get("cache_hit"):
             self.cache.put(
                 meta["cache_key"], output, {k: v for k, v in meta.items() if k != "cache_key"}
