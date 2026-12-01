@@ -84,7 +84,6 @@ def validate_setup(proposal: dict, packet: dict) -> dict:
         )
     options = {o["construction_plan_id"]: o for o in packet["construction_options"]}
     by_framework = {o["framework_id"]: o for o in packet["construction_options"]}
-    species = set(packet["target_composition"]["species_ids"])
     for plan in proposal["plans"]:
         option = options.get(plan["construction_plan_id"])
         if option is None:
@@ -103,14 +102,6 @@ def validate_setup(proposal: dict, packet: dict) -> dict:
             errors.append(
                 {"code": "SELECTED_INFEASIBLE_OPTION", "detail": plan["construction_plan_id"]}
             )
-        unknown = {c["species_id"] for c in plan["species_counts"]} - species
-        if unknown:
-            errors.append(
-                {"code": "UNKNOWN_SPECIES", "detail": f"{plan['framework_id']}: {sorted(unknown)}"}
-            )
-        counts = sorted((c["species_id"], c["count"]) for c in plan["species_counts"])
-        if counts != sorted((c["species_id"], c["count"]) for c in option["species_counts"]):
-            errors.append({"code": "COUNT_MISMATCH", "detail": f"{plan['framework_id']}: {counts}"})
     for ex in proposal["excluded"]:
         reason, option = ex["reason_code"], by_framework.get(ex["framework_id"])
         if reason in SCOPE_REASONS and not packet["selection_policy"]["allow_scope_exclusions"]:
@@ -142,11 +133,11 @@ def validate_setup(proposal: dict, packet: dict) -> dict:
 def _check_model_rows(
     rows: list, options: dict, errors: list, expansion: dict | None = None
 ) -> dict:
-    """Per-row Hamiltonian checks shared by A2 and A4; returns {topology_id: [model ids]} for known topologies."""
-    topologies = {t["topology_id"]: t for t in options["topologies"]}
-    encodings = {e["encoding_id"] for e in options["encoding_catalogue"]}
+    """Per-row model checks shared by A2 and A4; returns {topology_id: [model ids]} for known topologies. The
+    encoding, constraint policy and compiler are fixed by code (``filled_rows``), not proposed by the model."""
+    topologies = {t["topology_id"] for t in options["topologies"]}
     models = {m["model_id"]: m for m in options["model_catalogue"]}
-    compilers = {c["compiler_id"]: c for c in options["compilation_options"]}
+    top = max(c["max_degree"] for c in options["compilation_options"])
     limit = options["limits"]["max_models_per_topology"]
     expansion = expansion or {}
     grid = {}
@@ -155,30 +146,17 @@ def _check_model_rows(
         if tid not in topologies:
             continue
         ids = row["candidate_model_ids"]
-        if row["encoding_id"] not in encodings:
-            errors.append({"code": "UNKNOWN_ENCODING", "detail": f"{tid}: {row['encoding_id']}"})
         if len(ids) != len(set(ids)) or len(ids) > limit:
             errors.append({"code": "INVALID_MODEL_LIST", "detail": f"{tid}: {ids}"})
-        if row["constraint_policy_id"] != topologies[tid]["constraint_policy_id"]:
-            errors.append(
-                {
-                    "code": "CONSTRAINT_POLICY_CHANGED",
-                    "detail": f"{tid}: {row['constraint_policy_id']}",
-                }
-            )
-        compiler = compilers.get(row["compiler_id"])
-        if compiler is None:
-            errors.append({"code": "UNKNOWN_COMPILER", "detail": f"{tid}: {row['compiler_id']}"})
         for mid in ids:
             if mid not in models:
                 errors.append({"code": "UNKNOWN_MODEL", "detail": f"{tid}: {mid}"})
-            elif compiler and models[mid]["polynomial_degree"][tid] > compiler["max_degree"]:
-                # Triplets need a higher-order path; they are never dropped silently.
+            elif models[mid]["polynomial_degree"][tid] > top:
+                # no compilation path holds this degree; higher-order terms are never dropped silently
                 errors.append(
                     {
-                        "code": "COMPILER_DOES_NOT_SUPPORT_MODEL_DEGREE",
-                        "detail": f"{tid}: {mid} degree {models[mid]['polynomial_degree'][tid]} > "
-                        f"{row['compiler_id']} max {compiler['max_degree']}",
+                        "code": "NO_COMPILER_FOR_MODEL_DEGREE",
+                        "detail": f"{tid}: {mid} degree {models[mid]['polynomial_degree'][tid]} > {top}",
                     }
                 )
         if tid in expansion.get("failed_topologies", []) and set(ids) <= set(
@@ -204,20 +182,30 @@ def validate_hamiltonian_proposal(proposal: dict, packet: dict) -> dict:
     grid = _check_model_rows(
         proposal["topologies"], packet, errors, packet.get("expansion_request")
     )
-    rows = [
-        {
-            k: r[k]
-            for k in (
-                "topology_id",
-                "encoding_id",
-                "candidate_model_ids",
-                "compiler_id",
-                "constraint_policy_id",
-            )
-        }
-        for r in proposal["topologies"]
-    ]
-    return _result(errors, model_grid=grid, rows=rows)
+    return _result(errors, model_grid=grid, rows=filled_rows(grid, packet))
+
+
+def filled_rows(grid: dict, options: dict) -> list:
+    """The model grid as full Hamiltonian rows, with the fields code fixes: the encoding, the topology's frozen
+    constraint policy and the cheapest compiler that holds the highest proposed model degree."""
+    policies = {t["topology_id"]: t["constraint_policy_id"] for t in options["topologies"]}
+    models = {m["model_id"]: m for m in options["model_catalogue"]}
+    compilers = sorted(options["compilation_options"], key=lambda c: c["max_degree"])
+    rows = []
+    for tid, ids in grid.items():
+        degree = max((models[m]["polynomial_degree"][tid] for m in ids if m in models), default=0)
+        rows.append(
+            {
+                "topology_id": tid,
+                "encoding_id": options["encoding_catalogue"][0]["encoding_id"],
+                "candidate_model_ids": ids,
+                "compiler_id": next(
+                    (c["compiler_id"] for c in compilers if c["max_degree"] >= degree), None
+                ),
+                "constraint_policy_id": policies[tid],
+            }
+        )
+    return rows
 
 
 # Factual A4 reasons and the candidate_quality fact each one needs.
@@ -328,9 +316,6 @@ def validate_assessment(assessment: dict, packet: dict) -> dict:
         checks_by_candidate.setdefault(c["candidate_id"], []).append(c)
     for row in assessment["candidates"]:
         cid, checks = row["candidate_id"], checks_by_candidate.get(row["candidate_id"], [])
-        unknown = set(row["check_refs"]) - {c["check_id"] for c in checks}
-        if unknown:
-            errors.append({"code": "UNKNOWN_CHECK_REF", "detail": f"{cid}: {sorted(unknown)}"})
         allowed = _allowed_verdicts(packet["mode"], checks)
         if cid in candidates and row["structural_verdict"] not in allowed:
             errors.append(
@@ -481,12 +466,16 @@ def render_assessment(assessment: dict, packet: dict, validation: dict) -> str:
         "",
         "## Structural verdicts (performed checks only)",
         "",
-        "| candidate | verdict | issues | checks cited |",
+        "| candidate | verdict | issues | checks judged against |",
         "|---|---|---|---|",
     ]
+    # every verdict is validated against all of the candidate's checks in the packet
+    n_checks = {}
+    for check in packet["structural_checks"]:
+        n_checks[check["candidate_id"]] = n_checks.get(check["candidate_id"], 0) + 1
     lines += [
         f"| {label(c['candidate_id'])} | {c['structural_verdict']} | {', '.join(c['issue_codes'])} | "
-        f"{len(c['check_refs'])} |"
+        f"{n_checks.get(c['candidate_id'], 0)} |"
         for c in assessment["candidates"]
     ]
     if comparisons:

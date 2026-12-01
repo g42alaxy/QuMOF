@@ -17,7 +17,7 @@ MTV-MOFs carry two or more linkers on one framework, and their properties depend
 
 1. **Topology from text.** The user provides a design brief and a project file (metal nodes, linkers, target ratio). Missing fields are reported, never invented. Agent A1 picks candidate nets, frameworks are built from CIFs, and an ML interatomic potential screens out structurally incompatible topologies.
 2. **Molecule encoding.** Each variable linker site $i$ becomes a binary variable, $x_i = 1$ if it holds linker B, so an arrangement is a bit string $\mathbf{x} \in \lbrace 0,1 \rbrace^N$ at fixed composition $\sum_i x_i = N_B$.
-3. **QUBO Hamiltonian.** Agent A2 chooses the model form (point and pair cluster features, encoding, QUBO or HUBO). Code fits the coefficients to estimated DFT energies with grouped cross-validation and compiles
+3. **QUBO Hamiltonian.** Agent A2 chooses the model form (which point, pair and triplet cluster features). Code fixes the encoding and the QUBO or HUBO compilation that model needs, fits the coefficients to estimated DFT energies with grouped cross-validation and compiles
     
     $H(\mathbf{x}) = \sum_i h_i x_i + \sum_{i<j} J_{ij}\, x_i x_j + \lambda \Big( \sum_i x_i - N_B \Big)^2 .$
     

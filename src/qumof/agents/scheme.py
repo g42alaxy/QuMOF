@@ -30,7 +30,6 @@ def scripted_a1(packet: dict) -> dict:
                 {
                     "framework_id": o["framework_id"],
                     "construction_plan_id": o["construction_plan_id"],
-                    "species_counts": o["species_counts"],
                 }
             )
         else:
@@ -51,10 +50,9 @@ def scripted_a1(packet: dict) -> dict:
     }
 
 
-def _models_for(options: dict, tid: str, exclude=()) -> tuple[list, str] | None:
-    """Up to three catalogue models (fewest parameters first) and the cheapest compiler holding their degree."""
-    compilers = sorted(options["compilation_options"], key=lambda c: c["max_degree"])
-    top = max(c["max_degree"] for c in compilers)
+def _models_for(options: dict, tid: str, exclude=()) -> list | None:
+    """Up to three catalogue models (fewest parameters first) that some compilation path can hold."""
+    top = max(c["max_degree"] for c in options["compilation_options"])
     models = sorted(
         (
             m
@@ -64,31 +62,16 @@ def _models_for(options: dict, tid: str, exclude=()) -> tuple[list, str] | None:
         key=lambda m: (m["n_parameters"][tid], m["model_id"]),
     )
     chosen = [m["model_id"] for m in models[: options["limits"]["max_models_per_topology"]]]
-    if not chosen:
-        return None
-    degree = max(m["polynomial_degree"][tid] for m in models if m["model_id"] in chosen)
-    compiler = next(c["compiler_id"] for c in compilers if c["max_degree"] >= degree)
-    return chosen, compiler
-
-
-def _row(options: dict, tid: str, models: list, compiler: str) -> dict:
-    topo = next(t for t in options["topologies"] if t["topology_id"] == tid)
-    return {
-        "topology_id": tid,
-        "encoding_id": options["encoding_catalogue"][0]["encoding_id"],
-        "candidate_model_ids": models,
-        "compiler_id": compiler,
-        "constraint_policy_id": topo["constraint_policy_id"],
-    }
+    return chosen or None
 
 
 def scripted_a2(packet: dict) -> dict:
     """Simplest models first: the three catalogue models with the fewest parameters per topology."""
     rows = []
     for t in packet["topologies"]:
-        models_and_compiler = _models_for(packet, t["topology_id"])
-        assert models_and_compiler is not None
-        rows.append(_row(packet, t["topology_id"], *models_and_compiler))
+        models = _models_for(packet, t["topology_id"])
+        assert models is not None
+        rows.append({"topology_id": t["topology_id"], "candidate_model_ids": models})
     return {"status": "OK", "topologies": rows, "missing_input_ids": [], "error_codes": []}
 
 
@@ -120,7 +103,6 @@ def scripted_a67(packet: dict) -> dict:
             {
                 "candidate_id": cand["candidate_id"],
                 "structural_verdict": verdict,
-                "check_refs": [c["check_id"] for c in mine][:32],
                 "issue_codes": issues,
             }
         )
@@ -166,7 +148,7 @@ def scripted_a4(packet: dict) -> dict:
         for tid in sorted(failing & set(packet["current_model_grid"])):
             picked = _models_for(options, tid, exclude=packet["tried_models"].get(tid, []))
             if picked:
-                rows.append(_row(options, tid, *picked))
+                rows.append({"topology_id": tid, "candidate_model_ids": picked})
         if rows:
             return {
                 "decision": "REVISE_HAMILTONIAN",

@@ -167,10 +167,7 @@ def test_a4_revises_an_inadequate_hamiltonian_and_the_second_pass_succeeds(tmp_p
             "topologies": [
                 {
                     "topology_id": t["topology_id"],
-                    "encoding_id": packet["encoding_catalogue"][0]["encoding_id"],
                     "candidate_model_ids": ["M0_nearest_pairs", "M1_two_shell_pairs"],
-                    "compiler_id": "direct_quadratic",
-                    "constraint_policy_id": t["constraint_policy_id"],
                 }
                 for t in packet["topologies"]
             ],

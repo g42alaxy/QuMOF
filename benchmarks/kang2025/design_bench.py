@@ -45,6 +45,7 @@ from qumof.agents.design import (
     qaoa_probabilities,
     validate_design,
 )
+from qumof.contract import content_hash
 
 HERE = Path(__file__).resolve().parent
 
@@ -86,15 +87,18 @@ def _ranks(values: list) -> list:
     return ranks
 
 
-def spectrum_agreement(material: dict, packet: dict, poly: dict, kang: dict | None = None) -> dict:
+def spectrum_agreement(
+    material: dict, packet: dict, poly: dict, kang: dict | None = None, values: dict | None = None
+) -> dict:
     """MAE / NMAE after the best non-negative affine map onto the paper's values, and Spearman rho, over all states.
 
-    ``kang``: a precomputed ``kang_spectrum(material, packet)`` (it does not depend on the design).
+    ``kang``: a precomputed ``kang_spectrum(material, packet)`` (it does not depend on the design);
+    ``values``: the design's {bitstring: value} over the feasible states, when the caller already has them.
     """
     kang = kang or kang_spectrum(material, packet)
     keys = sorted(kang)
     k = [kang[b] for b in keys]
-    q = [evaluate_polynomial(poly, tuple(int(c) for c in b)) for b in keys]
+    q = [values[b] if values else evaluate_polynomial(poly, tuple(int(c) for c in b)) for b in keys]
     n = len(keys)
     mq, mk = sum(q) / n, sum(k) / n
     var = sum((x - mq) ** 2 for x in q)
@@ -122,6 +126,24 @@ def spectrum_agreement(material: dict, packet: dict, poly: dict, kang: dict | No
     }
 
 
+_QAOA_RESULTS: dict = {}
+
+
+def _qaoa(packet: dict, poly: dict, reference: set, config: dict) -> dict:
+    """qaoa_probabilities, computed once per material and polynomial: repeats often return the same design."""
+    key = content_hash(
+        {
+            "packet": packet["input_hash"],
+            "poly": sorted([list(k), v] for k, v in poly.items()),
+            "reference": sorted(reference),
+            "config": config,
+        }
+    )
+    if key not in _QAOA_RESULTS:
+        _QAOA_RESULTS[key] = qaoa_probabilities(packet, poly, reference, config)
+    return _QAOA_RESULTS[key]
+
+
 def assess(
     material: dict, packet: dict, design: dict, qaoa_cfg: dict, qpu: dict | None, workdir: Path
 ) -> dict:
@@ -140,7 +162,7 @@ def assess(
         if reference & ground
         else "MISSED"
     )
-    qaoa = qaoa_probabilities(packet, poly, reference, qaoa_cfg)
+    qaoa = _qaoa(packet, poly, reference, qaoa_cfg)
     out = {
         "outcome": outcome,
         "n_states": len(states),
@@ -148,7 +170,7 @@ def assess(
         "reference_level_rank": levels.index(round(ref_energy, 9)) + 1,
         "n_levels": len(levels),
         "reference_gap_to_minimum": ref_energy - minimum,
-        "spectrum": spectrum_agreement(material, packet, poly),
+        "spectrum": spectrum_agreement(material, packet, poly, values=values),
         "qaoa": {k: v for k, v in qaoa.items() if k not in ("best_params", "scale", "edges")},
     }
     if qpu:
@@ -268,7 +290,7 @@ def random_baseline(materials: list, n: int = 500, seed: int = 0) -> dict:
             values = {bitstring(s): evaluate_polynomial(poly, s) for s in feasible_states(packet)}
             low = min(values.values())
             reproduced += {b for b, v in values.items() if v - low < TOL} <= ref
-            scores.append(spectrum_agreement(m, packet, poly, kang))
+            scores.append(spectrum_agreement(m, packet, poly, kang, values))
         out[m["id"]] = {
             "n": n,
             "reproduced_rate": reproduced / n,
@@ -474,11 +496,9 @@ def main(argv=None) -> int:
     )
 
     def controls_for(model: str):
-        ctl = load_controls(args.controls, {"openrouter": {"model": model}})
-        if reasoning:
-            # replaced, not merged: merging could mix effort and max_tokens, or a per-role mapping
-            ctl["openrouter"]["reasoning"] = reasoning
-        return ctl
+        # a reasoning override replaces the controls file's setting (load_controls)
+        extra = {"reasoning": reasoning} if reasoning else {}
+        return load_controls(args.controls, {"openrouter": {"model": model, **extra}})
 
     run_benchmark(
         load_materials(args.materials),

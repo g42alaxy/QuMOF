@@ -10,6 +10,7 @@ from design_bench import (
     kang_spectrum,
     load_materials,
     run_benchmark,
+    run_one,
     spectrum_agreement,
 )
 
@@ -114,3 +115,22 @@ def test_reference_reproduces_the_published_spectrum_and_scores_the_paper_weight
         assert (
             segregate["scale"] == 0.0
         )  # an anti-correlated design gets no credit from the affine map
+
+
+def test_a_rejected_design_is_repaired_and_the_ledger_says_why(tmp_path):
+    import json
+
+    bad = design(("length_balance", ["topological"], "penalize_like_pairs"))
+    row = run_one(
+        MATERIALS["muf7"],
+        load_controls(None),
+        "m/x",
+        0,
+        tmp_path,
+        ReplayClient({"A2_design": [bad, MIX]}),
+    )
+    assert row["validation"] == "VALID" and row["llm_requests"] == 2
+    ledger = json.loads(next(tmp_path.rglob("ledger.json")).read_text())["entries"]
+    assert [e["purpose"] for e in ledger] == ["initial", "repair"]
+    assert ledger[0]["app_validation"]["errors"][0]["code"] == "PREFERENCE_MISMATCH"
+    assert "app_validation" not in ledger[1]

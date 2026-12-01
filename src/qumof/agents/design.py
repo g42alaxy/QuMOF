@@ -209,22 +209,27 @@ def qaoa_probabilities(packet: dict, poly: dict, reference: set, config: dict) -
     ground = [u for u, v in enumerate(values) if v - minimum < TOL]
     ref = [u for u, s in enumerate(states) if bitstring(s) in reference]
     runs = []
+    if not config["seeds"] or config["restarts"] < 1:
+        raise ValueError("QAOA needs at least one seed and one restart")
+
+    def expectation(p):
+        return sum(abs(a) ** 2 * c for a, c in zip(evolve(p, cost, pairs), cost, strict=False))
+
     for seed in config["seeds"]:
         rng = random.Random(seed)
-        best_params, best_value = None, None
-        for _ in range(config["restarts"]):
-            x0 = [rng.uniform(0, math.pi / 2) for _ in range(2 * config["layers"])]
-            params, value, _ = nelder_mead(
-                lambda p: sum(
-                    abs(a) ** 2 * c for a, c in zip(evolve(p, cost, pairs), cost, strict=False)
-                ),
-                x0,
-                0.3,
-                config["max_evaluations"],
-            )
-            if best_value is None or value < best_value:
-                best_params, best_value = params, value
-        assert best_params is not None  # FIXME validate in another way
+        # restarts run in order (each draws its start from rng); the lowest expectation wins, the first on a tie
+        best_params, _, _ = min(
+            (
+                nelder_mead(
+                    expectation,
+                    [rng.uniform(0, math.pi / 2) for _ in range(2 * config["layers"])],
+                    0.3,
+                    config["max_evaluations"],
+                )
+                for _ in range(config["restarts"])
+            ),
+            key=lambda result: result[1],
+        )
         probs = [abs(a) ** 2 for a in evolve(best_params, cost, pairs)]
         runs.append(
             {

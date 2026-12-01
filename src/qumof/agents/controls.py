@@ -68,12 +68,19 @@ SECRET_KEYS = {"api_key", "api_token"}
 ENGINES = ("auto", "langgraph", "sequential")
 
 
-def _merge(base: dict, extra: dict) -> dict:
+# Settings replaced whole by a later layer: merging {effort: low} into {max_tokens: 4000}, or a setting into a
+# per-role mapping, gives a mix OpenRouter or Controls.errors rejects.
+REPLACED = {("openrouter", "reasoning")}
+
+
+def _merge(base: dict, extra: dict, path: tuple = ()) -> dict:
     out = copy.deepcopy(base)
     for key, value in (extra or {}).items():
         out[key] = (
-            _merge(out[key], value)
-            if isinstance(value, dict) and isinstance(out.get(key), dict)
+            _merge(out[key], value, (*path, key))
+            if isinstance(value, dict)
+            and isinstance(out.get(key), dict)
+            and (*path, key) not in REPLACED
             else value
         )
     return out

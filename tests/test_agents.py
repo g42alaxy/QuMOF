@@ -20,6 +20,7 @@ from qumof.agents.literature import LocalPapers, gather_evidence
 from qumof.agents.runner import AgentRun
 from qumof.agents.validate import (
     _allowed_verdicts,
+    render_assessment,
     validate_assessment,
     validate_hamiltonian_proposal,
 )
@@ -32,32 +33,20 @@ PAIRS = ["M0_nearest_pairs", "M1_two_shell_pairs"]
 WITH_TRIPLETS = ["M1_two_shell_pairs", "M2_pairs_and_triplets"]
 
 
-def a1(topologies=TOPOLOGIES, counts=COUNTS, excluded=()):
+def a1(topologies=TOPOLOGIES, excluded=()):
     return {
         "status": "OK",
-        "plans": [
-            {"framework_id": t, "construction_plan_id": f"{t}_plan_0", "species_counts": counts}
-            for t in topologies
-        ],
+        "plans": [{"framework_id": t, "construction_plan_id": f"{t}_plan_0"} for t in topologies],
         "excluded": [{"framework_id": t, "reason_code": r} for t, r in excluded],
         "missing_input_ids": [],
         "error_codes": [],
     }
 
 
-def a2(models, compiler="direct_quadratic", policy="exact_A6_B6", topologies=TOPOLOGIES):
+def a2(models, topologies=TOPOLOGIES):
     return {
         "status": "OK",
-        "topologies": [
-            {
-                "topology_id": t,
-                "encoding_id": "binary_A0_B1",
-                "candidate_model_ids": models,
-                "compiler_id": compiler,
-                "constraint_policy_id": policy,
-            }
-            for t in topologies
-        ],
+        "topologies": [{"topology_id": t, "candidate_model_ids": models} for t in topologies],
         "missing_input_ids": [],
         "error_codes": [],
     }
@@ -90,7 +79,6 @@ def a67(verdict="NOT_ASSESSED", status="INCOMPLETE", cite=False):
                 {
                     "candidate_id": c["candidate_id"],
                     "structural_verdict": verdict,
-                    "check_refs": [],
                     "issue_codes": ["SYNTHETIC_NOT_PHYSICAL"],
                 }
                 for c in packet["final_candidates"]
@@ -238,7 +226,7 @@ def test_normal_run_makes_three_requests_and_reproduces_the_deterministic_result
 def test_inadequate_family_uses_the_single_expansion_request(tmp_path):
     script = {
         "A1": [a1()],
-        "A2": [a2(PAIRS), a2(WITH_TRIPLETS, "hubo_exact_enumeration")],
+        "A2": [a2(PAIRS), a2(WITH_TRIPLETS)],
         "A67": [a67()],
     }
     summary, client = run_agents(
@@ -293,14 +281,11 @@ def test_invalid_setup_is_repaired_once_then_the_budget_stops_the_run(tmp_path):
 
     # the ledger says why the repair request was made
     assert a1_rejections("repaired") == [{"OMITTED_FRAMEWORK"}, set()]
-    bad_counts = [{"species_id": "A", "count": 7}, {"species_id": "B", "count": 5}]
-    summary, _ = run_agents(
-        tmp_path, {"A1": [a1(("ring12",)), a1(counts=bad_counts)]}, name="stopped"
-    )
+    summary, _ = run_agents(tmp_path, {"A1": [a1(("ring12",)), a1(("prism6",))]}, name="stopped")
     assert summary["status"] == "STOPPED" and summary["stop"]["code"] == "A1_REJECTED"
-    assert {e["code"] for e in summary["stop"]["detail"]} == {"COUNT_MISMATCH"}
+    assert {e["code"] for e in summary["stop"]["detail"]} == {"OMITTED_FRAMEWORK"}
     assert not (tmp_path / "stopped/pipeline").exists() and summary["llm_requests"] == 2
-    assert a1_rejections("stopped") == [{"OMITTED_FRAMEWORK"}, {"COUNT_MISMATCH"}]
+    assert a1_rejections("stopped") == [{"OMITTED_FRAMEWORK"}, {"OMITTED_FRAMEWORK"}]
 
 
 def test_needs_input_is_a_compact_stop_state(tmp_path):
@@ -355,7 +340,7 @@ def test_cached_rerun_makes_no_requests_and_reuses_the_pipeline(tmp_path):
     assert state["counters"]["evaluator_submissions"] == 1
 
 
-def test_a2_validation_rejects_dropped_triplets_and_policy_changes():
+def test_a2_proposes_models_and_code_fixes_encoding_policy_and_compiler():
     spec = load_project(PROJECT, case="higher_order")
     packet = packets.build_a2_packet(
         spec,
@@ -366,10 +351,27 @@ def test_a2_validation_rejects_dropped_triplets_and_policy_changes():
     def codes(proposal):
         return {e["code"] for e in validate_hamiltonian_proposal(proposal, packet)["errors"]}
 
-    assert codes(a2(WITH_TRIPLETS)) == {"COMPILER_DOES_NOT_SUPPORT_MODEL_DEGREE"}
-    assert codes(a2(WITH_TRIPLETS, "hubo_exact_enumeration")) == set()
-    assert codes(a2(PAIRS, policy="exact_A7_B5")) == {"CONSTRAINT_POLICY_CHANGED"}
-    assert codes(a2(["M9_invented"])) == {"UNKNOWN_MODEL"}
+    # the compiler follows the highest proposed degree; triplets get a higher-order path, never dropped
+    def compilers(models):
+        return {r["compiler_id"] for r in validate_hamiltonian_proposal(a2(models), packet)["rows"]}
+
+    assert compilers(PAIRS) == {"direct_quadratic"}
+    assert compilers(WITH_TRIPLETS) == {packet["compilation_options"][1]["compiler_id"]}
+    rows = validate_hamiltonian_proposal(a2(PAIRS), packet)["rows"]
+    assert {r["constraint_policy_id"] for r in rows} == {
+        t["constraint_policy_id"] for t in packet["topologies"]
+    }
+    assert codes(a2(WITH_TRIPLETS)) == set() and codes(a2(["M9_invented"])) == {"UNKNOWN_MODEL"}
+    quadratic_only = {**packet, "compilation_options": packet["compilation_options"][:1]}
+    errors = validate_hamiltonian_proposal(a2(WITH_TRIPLETS), quadratic_only)["errors"]
+    assert {e["code"] for e in errors} == {"NO_COMPILER_FOR_MODEL_DEGREE"}
+    # the fixed fields are not the model's to set
+    row = {"topology_id": "ring12", "candidate_model_ids": PAIRS, "constraint_policy_id": "x"}
+    with pytest.raises(AgentCallError, match="SCHEMA_VIOLATION"):
+        check_schema("A2", {**a2(PAIRS), "topologies": [row]})
+    plan = {**a1()["plans"][0], "species_counts": COUNTS}
+    with pytest.raises(AgentCallError, match="SCHEMA_VIOLATION"):
+        check_schema("A1", {**a1(), "plans": [plan]})
     with pytest.raises(AgentCallError, match="SCHEMA_VIOLATION"):
         check_schema("A2", a2(PAIRS + WITH_TRIPLETS))  # more than three candidates
     with pytest.raises(AgentCallError, match="SCHEMA_VIOLATION"):
@@ -481,7 +483,6 @@ def test_reference_datasets_match_by_code_and_feed_direct_comparisons(tmp_path):
             {
                 "candidate_id": "c1",
                 "structural_verdict": "INCOMPLETE",
-                "check_refs": [],
                 "issue_codes": [],
             }
         ],
@@ -536,7 +537,6 @@ def test_a67_cannot_upgrade_checks_or_cite_unsupplied_evidence():
             {
                 "candidate_id": "c1",
                 "structural_verdict": "NOT_ASSESSED",
-                "check_refs": ["c1:mofchecker"],
                 "issue_codes": [],
             }
         ],
@@ -551,6 +551,11 @@ def test_a67_cannot_upgrade_checks_or_cite_unsupplied_evidence():
 
     upgraded = [{**good["candidates"][0], "structural_verdict": "PASS_CHECKED_CRITERIA"}]
     assert codes({"candidates": upgraded}) == {"VERDICT_INCONSISTENT_WITH_CHECKS"}
+    # check refs are not A67's to copy: the report counts the packet's checks behind each verdict
+    md = render_assessment(good, packet, validate_assessment(good, packet))
+    assert "| c1 | NOT_ASSESSED |  | 1 |" in md
+    with pytest.raises(AgentCallError, match="SCHEMA_VIOLATION"):
+        check_schema("A67", {**good, "candidates": [{**good["candidates"][0], "check_refs": []}]})
     assert codes({"report_markdown": "see [[S07:p3]]"}) == {"UNKNOWN_CITATION"}
     direct = [
         {
@@ -818,6 +823,19 @@ def test_every_prompt_states_the_bounds_the_response_format_drops():
     assert "missing_input_ids[]" not in PROMPTS["A1"] and "0 to 64" not in PROMPTS["A1"]
 
 
+def test_a_reasoning_override_replaces_the_setting(tmp_path):
+    path = tmp_path / "controls.yaml"
+    path.write_text("openrouter:\n  reasoning: {A1: {max_tokens: 4000}, A2: {max_tokens: 4000}}\n")
+    ctl = load_controls(path, {"openrouter": {"reasoning": {"effort": "low"}}})
+    # merged, it would mix roles with a setting (INVALID_REASONING) and silently drop the override
+    assert ctl["openrouter"]["reasoning"] == {"effort": "low"}
+    assert "INVALID_REASONING" not in {code for code, _ in ctl.errors(need_llm=False)}
+    assert load_controls(path, {"openrouter": {"model": "m"}})["openrouter"]["reasoning"] == {
+        "A1": {"max_tokens": 4000},
+        "A2": {"max_tokens": 4000},
+    }
+
+
 def test_controls_example_is_a_valid_budget():
     errors = load_controls(REPO / "controls_example.yaml").errors(need_llm=False)
     assert "INVALID_BUDGET" not in {code for code, _ in errors}
@@ -854,7 +872,7 @@ def test_langgraph_and_sequential_engines_take_the_same_route(tmp_path):
     def script():
         return {
             "A1": [a1()],
-            "A2": [a2(PAIRS), a2(WITH_TRIPLETS, "hubo_exact_enumeration")],
+            "A2": [a2(PAIRS), a2(WITH_TRIPLETS)],
             "A67": [a67()],
         }
 

@@ -12,8 +12,8 @@ full schema, bounds included, is always validated locally. Valid JSON is not suf
 
 from __future__ import annotations
 
-CONTRACT_VERSION = "mof-agents-2026-10-22c"
-PROMPT_VERSION = "p8"
+CONTRACT_VERSION = "mof-agents-2026-12-02"
+PROMPT_VERSION = "p9"
 
 PROPOSAL_STATUS = ["OK", "NEEDS_INPUT", "UNSUPPORTED"]
 A1_CODES = [
@@ -89,9 +89,6 @@ A1_SCHEMA = _obj(
                 {
                     "framework_id": _ID,
                     "construction_plan_id": _ID,
-                    "species_counts": _arr(
-                        _obj({"species_id": _ID, "count": {"type": "integer", "minimum": 0}}), 16, 1
-                    ),
                 }
             ),
             64,
@@ -114,10 +111,7 @@ A2_SCHEMA = _obj(
             _obj(
                 {
                     "topology_id": _ID,
-                    "encoding_id": _ID,
                     "candidate_model_ids": _arr(_ID, 3, 1),
-                    "compiler_id": _ID,
-                    "constraint_policy_id": _ID,
                 }
             ),
             64,
@@ -135,7 +129,6 @@ A67_SCHEMA = _obj(
                 {
                     "candidate_id": _ID,
                     "structural_verdict": {"type": "string", "enum": STRUCTURAL_VERDICTS},
-                    "check_refs": _arr(_ID, 32),
                     "issue_codes": _arr({"type": "string", "enum": ISSUE_CODES}, 16),
                 }
             ),
@@ -208,10 +201,7 @@ A4_SCHEMA = _obj(
             _obj(
                 {
                     "topology_id": _ID,
-                    "encoding_id": _ID,
                     "candidate_model_ids": _arr(_ID, 3, 1),
-                    "compiler_id": _ID,
-                    "constraint_policy_id": _ID,
                 }
             ),
             64,
@@ -286,8 +276,8 @@ PROMPTS = {
         "You are A1, the initial-setup step of a MOF arrangement pipeline. design_brief is the user's general"
         " description of the study. candidate_frameworks is the catalogue of topologies with validated inputs that the"
         " pipeline can analyse; it cannot analyse anything else. Decide for every catalogue framework, exactly once:"
-        " select it (plans: one construction option from construction_options, with species_counts equal to that"
-        " option's counts) or exclude it (excluded: framework_id plus one reason code). Select every framework the"
+        " select it (plans: one construction option from construction_options; code takes the species counts from"
+        " that option) or exclude it (excluded: framework_id plus one reason code). Select every framework the"
         " brief does not rule out; exclude with OUT_OF_BRIEF_SCOPE or INCOMPATIBLE_WITH_BRIEF_CHEMISTRY only when the"
         " brief clearly rules it out and selection_policy.allow_scope_exclusions is true; COMPOSITION_INFEASIBLE and"
         " CELL_TOO_LARGE must match the option facts. Select at least one framework. Output only schema-valid JSON."
@@ -300,11 +290,11 @@ PROMPTS = {
         + _COMMON
     ),
     "A2": (
-        "You are A2, the Hamiltonian-proposal step. For each topology in the packet, propose one allowed encoding"
-        " and at most three allowed occupation-model candidates (model_catalogue IDs), a compilation path from"
-        " compilation_options that supports the polynomial degree of every proposed model, and the topology's frozen"
-        " constraint_policy_id. Output only schema-valid JSON, one row per topology. Preserve frozen"
-        " composition/constraint policies. Do not fit coefficients, invent metrics or declare a model numerically"
+        "You are A2, the Hamiltonian-proposal step. For each topology in the packet, propose at most three"
+        " occupation-model candidates (model_catalogue IDs). Code fixes the encoding, the topology's frozen"
+        " composition/constraint policy and a compilation path that supports the polynomial degree of every proposed"
+        " model. Output only schema-valid JSON, one row per topology. Do not fit coefficients, invent metrics or"
+        " declare a model numerically"
         " validated; code fits, validates and selects. If expansion_request is present, previously tried models"
         " failed validation for the listed topologies: propose at least one untried catalogue model for each of"
         " them. Allowed error codes: " + ", ".join(A2_CODES) + ". No prose." + _COMMON
@@ -329,7 +319,7 @@ PROMPTS = {
         " holds code-computed facts comparing the surrogate (fitted Hamiltonian) with the evaluated energies;"
         " fit_results holds the validation of every tried model. Decide: ACCEPT the candidates, or REVISE_HAMILTONIAN"
         " by proposing, for the topologies that need it, a different set of at most three model_catalogue IDs (rows"
-        " in the A2 format, frozen encoding and constraint policy, a compiler that supports every model degree)."
+        " of topology_id and candidate_model_ids; code fixes the encoding, constraint policy and compiler)."
         " Revise only when candidate_quality or the assessment shows the candidates are wrong (ranking disagreement,"
         " surrogate error above tolerance, surrogate best not the evaluated best, model inadequate) and an untried"
         " model can address it; never repeat a grid listed in grid_history. Reason codes must be supported by the"

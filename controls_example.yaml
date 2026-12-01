@@ -11,9 +11,10 @@ openrouter:
   # Qwen 3.8 models reason before answering; reasoning tokens count toward max_tokens. null = provider default;
   # one setting for every role, e.g. {effort: low} / {max_tokens: 4000} / {enabled: false}; or per role as below
   # (a role left out uses the provider default). Truncated JSON is a failed request.
-  # Measured 2026-12-01 on qwen3.8-flash (synthetic fixture): capping A1/A2 at 4000 kept every answer valid with
-  # about a third of their output tokens; a capped A67 miscopied candidate IDs in 2 of 3 runs, so A67 stays uncapped.
-  reasoning: {A1: {max_tokens: 4000}, A2: {max_tokens: 4000}}
+  # Measured 2026-12-01 on qwen3.8-flash (synthetic fixture), capping at 4000: A1 valid in 11/11 runs with about
+  # 40% of its output tokens. A2 valid in 9/11 (twice paired a cubic model with a quadratic compiler, each costing
+  # the run's extra request) and A67 valid in 4/4 but reporting fewer issues: both stay uncapped.
+  reasoning: {A1: {max_tokens: 4000}}
   provider:                            # OpenRouter provider routing; require_parameters is always forced true
     allow_fallbacks: true
     # order: [alibaba]                 # pin providers if you want

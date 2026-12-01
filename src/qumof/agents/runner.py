@@ -56,6 +56,10 @@ from .validate import (
 )
 
 
+class AgentInput(TypedDict):
+    """A run starts from no state: the nodes fill AgentState from the run's own project and controls."""
+
+
 class AgentState(TypedDict):
     setup: dict
     screening: dict
@@ -614,7 +618,7 @@ class AgentRun:
 
     def run(self, engine: str = "auto") -> dict:
         graph, used = build_graph(self.nodes(), self.routes(), engine)
-        graph.invoke({})  # pyright: ignore[reportArgumentType]  # empty AgentState. FIXME langgraph wants AgentState, the sequential fallback a dict: give both engines one protocol
+        graph.invoke({})
         summary = json.loads((self.run_dir / "agent_run.json").read_text())
         summary["engine"] = used
         (self.run_dir / "agent_run.json").write_text(
@@ -647,7 +651,7 @@ def build_graph(nodes: dict, routes: dict, engine: str = "auto"):
             if engine == "langgraph":
                 raise PipelineError("LANGGRAPH_NOT_INSTALLED", "pip install -e .[agents]") from exc
         else:
-            graph = StateGraph(AgentState)
+            graph = StateGraph(AgentState, input_schema=AgentInput)
             for name, fn in nodes.items():
                 graph.add_node(name, fn)
             graph.add_edge(START, "a1_setup")

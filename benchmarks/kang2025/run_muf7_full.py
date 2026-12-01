@@ -240,10 +240,11 @@ def main(argv=None) -> int:
     log(f"A2 design + QUBO/QAOA: {len(jobs)} runs")
 
     def controls_for(model: str):
-        ctl = load_controls(args.controls, {"openrouter": {"model": model}})
-        # replaced, not merged into the controls file's setting; the cap design_bench.py uses by default
-        ctl["openrouter"]["reasoning"] = {"max_tokens": 4000}
-        return ctl
+        # the cap design_bench.py uses by default; it replaces the controls file's setting (load_controls)
+        reasoning = {"max_tokens": 4000}
+        return load_controls(
+            args.controls, {"openrouter": {"model": model, "reasoning": reasoning}}
+        )
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         rows = list(
