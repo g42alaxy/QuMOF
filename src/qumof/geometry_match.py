@@ -13,10 +13,6 @@ import math
 from collections import Counter
 
 
-def _frac_to_cart(lattice, f) -> tuple:
-    return tuple(sum(f[k] * lattice[k][c] for k in range(3)) for c in range(3))
-
-
 def _lattice_params(lattice) -> tuple:
     lengths = [math.sqrt(sum(x * x for x in v)) for v in lattice]
 
@@ -85,6 +81,8 @@ def equivalent(
     g1: dict, g2: dict, operations: list, diag, tol_A: float = 0.1, lattice_rel_tol: float = 0.01
 ) -> bool:
     """Is there an operation mapping g2 onto g1 atom by atom (same element, within tol_A)?"""
+    import numpy as np
+
     if Counter(g1["elements"]) != Counter(g2["elements"]):
         return False
     (l1, a1), (l2, a2) = _lattice_params(g1["lattice_A"]), _lattice_params(g2["lattice_A"])
@@ -92,30 +90,26 @@ def equivalent(
         abs(x - y) > 1.0 for x, y in zip(a1, a2, strict=False)
     ):
         return False
-    lattice = g1["lattice_A"]
-    bins = [max(1, int(length / max(2 * tol_A, 1.0))) for length in l1]
-    grid = {}
-    for idx, (el, f) in enumerate(zip(g1["elements"], g1["frac_coords"], strict=False)):
-        key = (el, *tuple(int(f[k] % 1.0 * bins[k]) % bins[k] for k in range(3)))
-        grid.setdefault(key, []).append(idx)
-
-    def close(el, f) -> int | None:
-        cell = [int(f[k] * bins[k]) % bins[k] for k in range(3)]
-        for off in itertools.product((-1, 0, 1), repeat=3):
-            for idx in grid.get((el, *tuple((cell[k] + off[k]) % bins[k] for k in range(3))), ()):
-                g = g1["frac_coords"][idx]
-                d = [f[k] - g[k] - round(f[k] - g[k]) for k in range(3)]
-                if math.sqrt(sum(x * x for x in _frac_to_cart(lattice, d))) <= tol_A:
-                    return idx
-        return None
-
-    for op in operations:
-        used = set()
-        for el, f in zip(g2["elements"], g2["frac_coords"], strict=False):
-            idx = close(el, _apply(op, f, diag))
-            if idx is None or idx in used:
+    lattice = np.array(g1["lattice_A"], dtype=float)
+    f1, f2 = (np.array(g["frac_coords"], dtype=float).reshape(-1, 3) for g in (g1, g2))
+    e1, e2 = np.array(g1["elements"]), np.array(g2["elements"])
+    # Rarest element first: most operations already fail on its few atoms.
+    groups = sorted(
+        ((np.flatnonzero(e2 == el), f1[e1 == el]) for el in set(g1["elements"])),
+        key=lambda g: len(g[0]),
+    )
+    scale = np.array(diag, dtype=float)
+    p = f2 * scale
+    for rot, trans in operations:
+        q = (p @ np.array(rot, dtype=float).T + np.array(trans, dtype=float)) / scale % 1.0
+        for moved, ref in groups:
+            d = q[moved, None, :] - ref[None, :, :]
+            d -= np.round(d)
+            cart = d @ lattice
+            hit = (cart * cart).sum(axis=-1) <= tol_A * tol_A
+            # Every atom needs a same-element partner within tol_A, and no partner may be used twice.
+            if not hit.any(axis=1).all() or len(np.unique(hit.argmax(axis=1))) != len(moved):
                 break
-            used.add(idx)
         else:
             return True
     return False

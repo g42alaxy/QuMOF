@@ -288,11 +288,40 @@ def test_electronic_solvers_agree_on_identical_tiny_hamiltonian():
         abs(ed["energy_Ha"] - casci["energy_Ha"]) < 1e-9
     )  # independent determinant code vs PySCF FCI
     assert 0 <= vqe["energy_Ha"] - ed["energy_Ha"] < 1e-6 and vqe["mapping"] == "Jordan-Wigner"
+    assert vqe["optimizer"]["converged"]  # gtol is reachable with the exact gradient
     sqd = es.sqd_simulation(art, vqe["final_state"], shots=3000, seed=1, flip_probability=0.05)
     assert sqd["energy_Ha"] >= ed["energy_Ha"] - 1e-9 and sqd["recovered_samples"] > 0
     assert {r["hamiltonian_hash"] for r in (ed, casci, vqe, sqd)} == {art["hamiltonian_hash"]}
     with pytest.raises(PipelineError, match="UNSUPPORTED_EMBEDDING"):
         prepare_active_space(system, {**protocol, "embedding": "dft_in_dft"})
+
+
+def test_vqe_refuses_generators_outside_the_closed_form(monkeypatch):
+    pytest.importorskip("pyscf")
+    from qumof import electronic_solvers as es
+    from qumof.active_space import prepare_active_space
+
+    system = {
+        "system_id": "LiH",
+        "atoms": [["Li", 0, 0, 0], ["H", 0, 0, 1.5949]],
+        "unit": "Angstrom",
+        "charge": 0,
+        "spin": 0,
+    }
+    protocol = {
+        "protocol_id": "lih_cas44",
+        "basis": "sto-3g",
+        "reference": "RHF",
+        "n_active_electrons": 4,
+        "n_active_orbitals": 4,
+        "embedding": "none",
+    }
+    art = prepare_active_space(system, protocol)
+    excitations = es._uccsd_generators
+    # The sum of two excitations is antisymmetric but has G^3 != -G: exp(tG) has no two-term form.
+    monkeypatch.setattr(es, "_uccsd_generators", lambda *a: [sum(excitations(*a)[:2])])
+    with pytest.raises(PipelineError, match="VQE_GENERATOR_NOT_AN_EXCITATION"):
+        es.vqe_simulation(art)
 
 
 def test_published_h2_benchmark_is_reproduced(tmp_path):

@@ -412,10 +412,8 @@ def load_physical_project(project_path: Path, config: dict) -> ProjectSpec:
     ):
         errors.append(_err("SCIENTIFIC_SPEC_MISSING", "protocols.encoding.ratio_penalty_eV"))
     acquisition = protocols.get("acquisition") or {}
-    if (
-        protocols.get("acquisition")
-        and type(acquisition.get("top_k_unique_orbits_per_topology")) is not int
-    ):
+    top_k = acquisition.get("top_k_unique_orbits_per_topology")
+    if protocols.get("acquisition") and not (type(top_k) is int and top_k > 0):
         errors.append(
             _err(
                 "SCIENTIFIC_SPEC_MISSING", "protocols.acquisition.top_k_unique_orbits_per_topology"

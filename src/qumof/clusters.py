@@ -194,12 +194,8 @@ def supercell_clusters(lattice_info: dict, catalogue: dict) -> tuple:
     return tuple(out)
 
 
-def cluster_lookup(topo) -> dict:
-    return {name: (kind, distance, terms) for name, kind, distance, terms in topo.clusters}
-
-
 def cluster_value(topo, name: str, bits) -> Fraction:
-    kind, _, terms = cluster_lookup(topo)[name]
+    kind, _, terms = topo.cluster_index[name]
     if kind == "point":
         count = sum(bits[i] * w for i, w in terms)
     else:
@@ -209,7 +205,7 @@ def cluster_value(topo, name: str, bits) -> Fraction:
 
 def cluster_polynomial(topo, name: str) -> dict:
     """Binary polynomial of a cluster feature (per formula unit); x_i^2 = x_i."""
-    kind, _, terms = cluster_lookup(topo)[name]
+    kind, _, terms = topo.cluster_index[name]
     n = topo.n_formula_units
     poly: dict = {}
 

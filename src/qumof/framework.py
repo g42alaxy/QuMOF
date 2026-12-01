@@ -184,57 +184,41 @@ def expand_supercell(structure: dict, matrix) -> dict:
     return {"lattice": lattice, "atoms": atoms, "supercell_diagonal": diag}
 
 
-def _perpendicular_widths(lattice) -> list:
-    a = lattice
-    cross = [
-        tuple(
-            a[(k + 1) % 3][(c + 1) % 3] * a[(k + 2) % 3][(c + 2) % 3]
-            - a[(k + 1) % 3][(c + 2) % 3] * a[(k + 2) % 3][(c + 1) % 3]
-            for c in range(3)
-        )
-        for k in range(3)
-    ]
-    volume = abs(sum(a[0][c] * cross[0][c] for c in range(3)))
-    return [volume / _norm(cross[k]) for k in range(3)]
-
-
 def _close_pairs(structure: dict, cutoff_of, max_cutoff: float):
     """Yield (i, j, image, distance) for every periodic pair within cutoff_of(i, j) <= max_cutoff (self-images included).
 
-    When every perpendicular cell width exceeds twice max_cutoff, a vector shorter than the cutoff has all
-    fractional components below 1/2, so the minimum-image reduction is the only candidate (fast path).
+    Pairs i < j come once per image, self pairs i == j once for each of image and -image, ordered by (i, j, image).
+    Candidates come from ASE's binned neighbour list, so every image is found whatever the cell shape, also when
+    the cutoff exceeds a cell width.
     """
-    atoms, lattice = structure["atoms"], structure["lattice"]
-    fracs = [a["frac"] for a in atoms]
-    if min(_perpendicular_widths(lattice)) > 2 * max_cutoff:
-        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = lattice
-        limit = max_cutoff * max_cutoff
-        n = len(fracs)
-        for i in range(n):
-            fi0, fi1, fi2 = fracs[i]
-            for j in range(i + 1, n):
-                fj = fracs[j]
-                d0, d1, d2 = fj[0] - fi0, fj[1] - fi1, fj[2] - fi2
-                i0, i1, i2 = -round(d0), -round(d1), -round(d2)
-                d0, d1, d2 = d0 + i0, d1 + i1, d2 + i2
-                x, y, z = (
-                    d0 * ax + d1 * bx + d2 * cx,
-                    d0 * ay + d1 * by + d2 * cy,
-                    d0 * az + d1 * bz + d2 * cz,
-                )
-                r2 = x * x + y * y + z * z
-                if r2 <= limit:
-                    r = math.sqrt(r2)
-                    if r <= cutoff_of(i, j):
-                        yield i, j, (i0, i1, i2), r
+    import numpy as np
+    from ase.neighborlist import primitive_neighbor_list
+
+    if not structure["atoms"]:
         return
-    for i, j in itertools.combinations_with_replacement(range(len(atoms)), 2):
-        for img in _IMAGES:
-            if i == j and img == (0, 0, 0):
-                continue
-            r = _norm(frac_to_cart(lattice, [fracs[j][k] + img[k] - fracs[i][k] for k in range(3)]))
+    fracs = np.array([a["frac"] for a in structure["atoms"]], dtype=float)
+    lattice = np.array(structure["lattice"], dtype=float)
+    # ASE keeps d < cutoff; the margin leaves the inclusive tests below to decide.
+    first, second, shifts = primitive_neighbor_list(
+        "ijS", (True, True, True), lattice, fracs, max_cutoff + 1e-6, use_scaled_positions=True
+    )
+    keep = first <= second
+    first, second, shifts = first[keep], second[keep], shifts[keep]
+    order = np.lexsort((shifts[:, 2], shifts[:, 1], shifts[:, 0], second, first))
+    first, second, shifts = first[order], second[order], shifts[order]
+    # Elementwise in the order d0 * a + d1 * b + d2 * c, so distances match the scalar formula bit for bit.
+    d = (fracs[second] - fracs[first]) + shifts
+    cart = d[:, 0:1] * lattice[0] + d[:, 1:2] * lattice[1] + d[:, 2:3] * lattice[2]
+    sq = cart * cart
+    r2 = sq[:, 0] + sq[:, 1] + sq[:, 2]
+    limit = max_cutoff * max_cutoff
+    for i, j, img, rr in zip(
+        first.tolist(), second.tolist(), shifts.tolist(), r2.tolist(), strict=True
+    ):
+        if rr <= limit:
+            r = math.sqrt(rr)
             if r <= cutoff_of(i, j):
-                yield i, j, img, r
+                yield i, j, tuple(img), r
 
 
 def bond_graph(structure: dict, tolerance: float) -> list:
@@ -774,21 +758,23 @@ class ParentSubstitutionBuilder:
         return geometry
 
 
-def _min_image_distance(lattice, f, g) -> float:
-    d = tuple((f[k] - g[k]) - round(f[k] - g[k]) for k in range(3))
-    return min(
-        _norm(frac_to_cart(lattice, tuple(d[k] + img[k] for k in range(3)))) for img in _IMAGES
-    )
-
-
 def _match(lattice, found: list, reference: list, tol: float):
     """Unique nearest-neighbour assignment of found -> reference centroids within tol (angstrom)."""
+    import numpy as np
+
+    d = np.array(found, dtype=float).reshape(-1, 1, 3) - np.array(reference, dtype=float).reshape(
+        1, -1, 3
+    )
+    d -= np.round(d)
+    # Minimum-image vector plus each of the 27 neighbouring images, shortest one counts.
+    cart = (d[:, :, None, :] + np.array(_IMAGES, dtype=float)) @ np.array(lattice, dtype=float)
+    within = np.sqrt((cart * cart).sum(axis=-1)).min(axis=-1) <= tol
     out = []
-    for f in found:
-        hits = [r for r, g in enumerate(reference) if _min_image_distance(lattice, f, g) <= tol]
+    for row in within:
+        hits = np.flatnonzero(row)
         if len(hits) != 1:
             return None
-        out.append(hits[0])
+        out.append(int(hits[0]))
     return out if sorted(out) == list(range(len(reference))) else None
 
 

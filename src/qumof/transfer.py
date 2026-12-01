@@ -154,15 +154,22 @@ def transfer_report(
             }
         )
     rmse = math.sqrt(float(sum(r * r for r in residuals) / len(residuals))) if residuals else None
-    replication_ok = bool(rep_rows) and all(r["within_tolerance"] for r in rep_rows)
-    transfer_ok = rmse is not None and rmse <= float(tol)
-    missing = [r for r in rep_rows + nat_rows if r["status"] != "SUCCEEDED"]
+    measured_failure = (rmse is not None and rmse > float(tol)) or any(
+        r["abs_difference_eV_per_fu"] is not None and not r["within_tolerance"] for r in rep_rows
+    )
+    # A calculation that did not finish, or a check with no evidence at all, leaves the report incomplete.
+    missing_evidence = (
+        not rep_rows
+        or rmse is None
+        or any(r["abs_difference_eV_per_fu"] is None for r in rep_rows)
+        or any(r["status"] != "SUCCEEDED" for r in nat_rows)
+    )
     status = (
-        StageStatus.COMPLETED.value
-        if replication_ok and transfer_ok and not missing
+        "TRANSFER_VALIDATION_FAILED"
+        if measured_failure
         else StageStatus.INCOMPLETE.value
-        if missing and (replication_ok or not rep_rows)
-        else "TRANSFER_VALIDATION_FAILED"
+        if missing_evidence
+        else StageStatus.COMPLETED.value
     )
     return make_record(
         "SupercellTransferReport",
