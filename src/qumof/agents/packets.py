@@ -315,6 +315,19 @@ def _validation_policy(spec) -> dict:
     return policy
 
 
+_SPACE_COUNTS: dict = {}
+
+
+def _space_counts(spec, topo) -> tuple[int, int]:
+    """(n_feasible, n_symmetry_orbits). Enumerating the orbits is the slow part of the A2 packet, and A2, its
+    expansion and every A4 round ask for the same space; the fingerprint is a content hash of the inputs."""
+    key = (spec.fingerprint, topo.topology_id)
+    if key not in _SPACE_COUNTS:
+        space = define_decoration_space(spec, topo)
+        _SPACE_COUNTS[key] = (space["n_feasible"], space["n_symmetry_orbits"])
+    return _SPACE_COUNTS[key]
+
+
 def build_a2_packet(
     spec, setup: dict, run_id: str, expansion: dict | None = None, screening: dict | None = None
 ) -> dict:
@@ -324,12 +337,12 @@ def build_a2_packet(
     topologies = [spec.topologies[t] for t in planned]
     rows = []
     for topo in topologies:
-        space = define_decoration_space(spec, topo)
+        n_feasible, n_orbits = _space_counts(spec, topo)
         rows.append(
             {
                 **_topology_summary(spec, topo),
-                "n_feasible_states": space["n_feasible"],
-                "n_symmetry_orbits": space["n_symmetry_orbits"],
+                "n_feasible_states": n_feasible,
+                "n_symmetry_orbits": n_orbits,
                 "construction_plan_id": next(
                     p["construction_plan_id"]
                     for p in setup["plans"]

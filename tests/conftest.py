@@ -15,6 +15,8 @@ FIXTURE = REPO / "mof_no_agent_fixture"
 PROJECT = FIXTURE / "project.json"
 CASES = ("core_pairwise", "higher_order")
 MODES = ("none", "constant", "topology_dependent")
+# benchmark harnesses live outside the package (benchmarks/kang2025/design_bench.py)
+sys.path.insert(0, str(REPO / "benchmarks" / "kang2025"))
 
 
 def read_jsonl(path):

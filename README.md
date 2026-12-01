@@ -211,10 +211,10 @@ never sees.
 
 ```bash
 # The paper's own weighting through the same code; no LLM calls (still reads a controls file)
-PYTHONPATH=src python -m qumof agents-design-bench --control-only --controls controls_example.yaml
+PYTHONPATH=src python benchmarks/kang2025/design_bench.py --control-only --controls controls_example.yaml
 
 # Two Qwen models, 3 repeats each; also sample every design on the fake IBM device
-PYTHONPATH=src python -m qumof agents-design-bench \
+PYTHONPATH=src python benchmarks/kang2025/design_bench.py \
     --models qwen/qwen3.8-flash,qwen/qwen3.8-max-0902 \
     --repeats 3 --reasoning-effort low --qpu-python .venv/bin/python
 ```

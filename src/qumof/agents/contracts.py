@@ -13,7 +13,7 @@ full schema, bounds included, is always validated locally. Valid JSON is not suf
 from __future__ import annotations
 
 CONTRACT_VERSION = "mof-agents-2026-10-22c"
-PROMPT_VERSION = "p3"
+PROMPT_VERSION = "p4"
 
 PROPOSAL_STATUS = ["OK", "NEEDS_INPUT", "UNSUPPORTED"]
 A1_CODES = [
@@ -284,7 +284,7 @@ PROMPTS = {
         "You are A2, the Hamiltonian-proposal step, in design mode: no energy labels exist for this material."
         " Construct the occupation Hamiltonian whose lowest-cost arrangement should be the most stable linker"
         " arrangement, by choosing terms from term_catalogue: which terms, which edge kinds each acts on, the"
-        " edge weighting (and alpha for distance_power), a relative weight in [0, 1] per term, and for"
+        " edge weighting (and alpha in [0, 1] for distance_power), a relative weight in [0, 1] per term, and for"
         " unlike_pair_mixing whether like or unlike linker pairs are penalised (length_balance uses"
         " not_applicable). Code computes every coefficient from the supplied edges, distances and linker"
         " lengths, keeps the composition exactly fixed (one linker per site), and finds the minimum. Base the"

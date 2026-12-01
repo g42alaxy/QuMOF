@@ -1,14 +1,21 @@
-"""A2 design mode on the Kang et al. (2025) inputs: scripted designs, no network."""
+"""A2 design mode on the Kang et al. (2025) inputs (benchmarks/kang2025): scripted designs, no network."""
 
 import pytest
 
 pytest.importorskip("jsonschema")
 
 from conftest import REPO
+from design_bench import (
+    kang_packet,
+    kang_spectrum,
+    load_materials,
+    run_benchmark,
+    spectrum_agreement,
+)
 
 from qumof.agents.client import ReplayClient, check_schema
 from qumof.agents.controls import load_controls
-from qumof.agents.design import build_packet, load_materials, run_benchmark, validate_design
+from qumof.agents.design import compile_design, validate_design
 
 MATERIALS = {m["id"]: m for m in load_materials(REPO / "benchmarks/kang2025")}
 
@@ -61,12 +68,12 @@ def test_model_designs_are_compiled_solved_and_scored_against_the_experimental_a
     qaoa = by_model["m/mix"]["assessment"]["qaoa"]
     assert qaoa["median_p_reference"] > 3 * qaoa["uniform_baseline_p_reference"]
     assert "ground_state_bitstrings" not in str(
-        build_packet(hcb[0])
+        kang_packet(hcb[0])
     )  # the answer never reaches the model
 
 
 def test_design_contract_rejects_invalid_or_constant_hamiltonians():
-    packet = build_packet(MATERIALS["muf7"])
+    packet = kang_packet(MATERIALS["muf7"])
 
     def codes(d):
         return {e["code"] for e in validate_design(d, packet)["errors"]}
@@ -90,10 +97,8 @@ def test_design_contract_rejects_invalid_or_constant_hamiltonians():
 
 
 def test_reference_reproduces_the_published_spectrum_and_scores_the_paper_weighting_as_exact():
-    from qumof.agents.design import compile_design, kang_spectrum, spectrum_agreement
-
     for material in MATERIALS.values():
-        packet = build_packet(material)
+        packet = kang_packet(material)
         levels = sorted({round(v, 3) for v in kang_spectrum(material, packet).values()})
         assert levels == [
             round(x, 3)

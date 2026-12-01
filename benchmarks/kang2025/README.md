@@ -9,4 +9,7 @@ characteristic lengths (Table S2). `public` is what A2 sees. `reference` is neve
 
 SIOC-COF2 is not included. Its kgm graph could not be reconstructed to reproduce the paper's spectrum.
 
-    PYTHONPATH=src python3 -m qumof agents-design-bench --controls controls.yaml --models qwen/qwen3.8-flash --repeats 3
+    PYTHONPATH=src python benchmarks/kang2025/design_bench.py --controls controls.yaml --models qwen/qwen3.8-flash --repeats 3
+
+`design_bench.py` is the harness (scoring, control run, random baseline, report); the design mode it exercises is
+`qumof.agents.design`. `run_muf7_full.py` reuses the harness for the full-structure MUF-7 run.

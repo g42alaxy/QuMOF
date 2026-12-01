@@ -221,21 +221,15 @@ def main(argv=None) -> int:
     p.add_argument("--fmax", type=float, default=0.1)
     args = p.parse_args(argv)
     sys.path.insert(0, str(REPO / "src"))
+    from design_bench import kang_packet, kang_spectrum, load_materials, run_one
+
     from qumof.agents.controls import load_controls
-    from qumof.agents.design import (
-        build_packet,
-        compile_design,
-        evaluate_polynomial,
-        feasible_states,
-        kang_spectrum,
-        load_materials,
-        run_one,
-    )
+    from qumof.agents.design import compile_design, evaluate_polynomial, feasible_states
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     material = next(m for m in load_materials(HERE) if m["id"] == "muf7")
-    packet = build_packet(material)
+    packet = kang_packet(material)
     reference = set(material["reference"]["ground_state_bitstrings"])
     states = ["".join(map(str, s)) for s in feasible_states(packet)]
 
